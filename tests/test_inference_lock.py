@@ -15,7 +15,8 @@ LOCK = REQUIREMENTS / "cuda-py314.lock"
 SOURCE = REQUIREMENTS / "cuda-py314.in"
 AMD_LOCK = REQUIREMENTS / "rocm10-py314.lock"
 CONSTRAINTS = REQUIREMENTS / "constraints.txt"
-CHILD_MODULES = ("scan3d.segmentation", "scan3d.interactive", "scan3d.interactive_worker")
+# The closure follows module-level imports only; what voxtell_engine imports inside its methods is pinned by name below.
+CHILD_MODULES = ("scan3d.segmentation", "scan3d.interactive", "scan3d.interactive_worker", "scan3d.voxtell_engine")
 # Named one by one, so a package the two stacks do not share has to be explained here.
 GPU_FAMILY = frozenset(
     {
@@ -184,6 +185,13 @@ def test_the_lock_keeps_the_constraints():
 def test_the_ai_pins_equal_the_project_extra():
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     extra = dict(pin.split("==") for pin in project["optional-dependencies"]["ai"])
-    assert len(extra) == 5
+    assert len(extra) == 7
     wanted = requirements()
     assert {canonical(name): version for name, version in extra.items()} == {canonical(name): wanted[canonical(name)] for name in extra}
+
+
+def test_both_locks_pin_what_voxtell_imports_inside_its_methods():
+    # The closure cannot see these: voxtell_engine imports voxtell and transformers only once a description runs.
+    wanted = {"voxtell", "transformers", "tokenizers", "regex", "positional-encodings"}
+    for path in (LOCK, AMD_LOCK, CONSTRAINTS):
+        assert wanted - pins(path).keys() == set(), path.name
