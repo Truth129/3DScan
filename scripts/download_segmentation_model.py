@@ -44,24 +44,40 @@ def install(model, archive, target: Path):
         os.replace(folder, target)
 
 
-def fetch(url, destination: Path):
-    with requests.get(url, stream=True, timeout=60) as response, destination.open("wb") as output:
+def fetch(url, destination: Path, resume=False):
+    """With resume, ask only for the bytes a partial file lacks; a server that sends the whole file starts it again."""
+    start = destination.stat().st_size if resume and destination.exists() else 0
+    headers = {"Range": f"bytes={start}-"} if start else {}
+    with requests.get(url, stream=True, timeout=60, headers=headers) as response:
+        if start and response.status_code == 416:
+            return  # Nothing is left to send, so the file may be whole already; its hash decides.
         response.raise_for_status()
-        for block in response.iter_content(4 * 1024 * 1024):
-            output.write(block)
+        with destination.open("ab" if start and response.status_code == 206 else "wb") as output:
+            for block in response.iter_content(4 * 1024 * 1024):
+                output.write(block)
 
 
 def install_files(model, target: Path):
-    """For a model published as separate files: fetch each, and publish the folder only once all of them match."""
-    with tempfile.TemporaryDirectory(dir=target.parent) as staging:
-        folder = Path(staging) / target.name
-        for name, expected in model.files.items():
-            destination = folder / name
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            fetch(model.url + posixpath.join(model.archive_folder, name), destination)
-            if hash_file(destination) != expected:
-                raise RuntimeError(f"{model.name} file {name} failed its pinned checksum")
-        os.replace(folder, target)
+    """For a model published as separate files: fetch each, and publish the folder only once all of them match.
+
+    The files gather in a hidden folder beside the target that outlives a failed run, because some are
+    several gigabytes: the next run skips each file that already matches its pin and resumes a broken one.
+    """
+    staging = target.parent / f".{target.name}.partial"
+    for name, expected in model.files.items():
+        destination = staging / name
+        if destination.is_file() and hash_file(destination) == expected:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        partial = destination.with_name(destination.name + ".part")
+        fetch(model.url + posixpath.join(model.archive_folder, name), partial, resume=True)
+        if hash_file(partial) != expected:
+            partial.unlink()  # The next run fetches it from the start rather than resume a bad file.
+            raise RuntimeError(f"{model.name} file {name} failed its pinned checksum")
+        os.replace(partial, destination)
+    if target.exists():
+        raise RuntimeError(f"{target} already exists; move it aside to download {model.name} again")
+    os.replace(staging, target)
 
 
 def main():

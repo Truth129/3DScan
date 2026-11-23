@@ -371,7 +371,12 @@ def test_download_takes_the_model_from_its_folder_in_a_larger_archive(pinned, tm
 
 def test_every_pinned_model_lists_its_own_checkpoint_for_each_fold():
     for model in nnunet_models.MODELS.values():
-        assert model.engine in ("nnunet", "cas_net", "sc_crop")
+        assert model.engine in ("nnunet", "cas_net", "sc_crop", "voxtell", "text_encoder")
+        if model.engine in ("voxtell", "text_encoder"):
+            # AI assist's description step and its encoder, never Segment tasks; separate files from the hub.
+            assert not model.modalities and not model.labels and model.url.endswith("/") and not model.archive_sha256
+            assert model.engine == "text_encoder" or f"voxtell_v1.1/fold_0/{model.checkpoint}" in model.files
+            continue
         if model.engine == "sc_crop":
             assert set(model.files) == {"det_model.onnx", "cls_model.onnx"} and not model.modalities
             continue
@@ -511,9 +516,62 @@ def test_download_of_separate_files_publishes_only_files_that_match(tmp_path, mo
     target.parent.mkdir(parents=True)
     with pytest.raises(RuntimeError, match="plans.json failed"):
         download.install_files(replace(model, files={**model.files, "plans.json": "0" * 64}), target)
-    assert list(target.parent.iterdir()) == []
+    assert not target.exists()
     download.install_files(model, target)
     assert sorted(path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()) == sorted(model.files)
+    assert list(target.parent.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("ranged", [True, False])
+def test_a_broken_download_of_separate_files_resumes_on_the_next_run(tmp_path, monkeypatch, ranged):
+    monkeypatch.setenv("SCAN3D_SEGMENTATION_MODELS", str(tmp_path / "models"))
+    model = nnunet_models.MODELS["voxtell"]
+    served = {model.url + name: f"stand-in {name}".encode() * 100 for name in model.files}
+    model = replace(model, files={name: sha256(served[model.url + name]) for name in model.files})
+    checkpoint = model.url + "voxtell_v1.1/fold_0/checkpoint_final.pth"
+    broken, asked = {checkpoint}, []
+
+    class Response:
+        def __init__(self, url, headers, **_):
+            start = int(headers["Range"].removeprefix("bytes=").removesuffix("-")) if headers else 0
+            asked.append((url.removeprefix(model.url), start))
+            # A server that ignores Range sends the whole file with 200.
+            self.status_code, self.content = (206, served[url][start:]) if start and ranged else (200, served[url])
+            self.url = url
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, _):
+            if self.url in broken:
+                broken.discard(self.url)
+                yield self.content[: len(self.content) // 2]
+                raise download.requests.exceptions.ChunkedEncodingError("connection reset")
+            yield self.content
+
+    monkeypatch.setattr(download.requests, "get", Response)
+    target = nnunet_models.model_dir(model)
+    target.parent.mkdir(parents=True)
+    with pytest.raises(download.requests.exceptions.ChunkedEncodingError):
+        download.install_files(model, target)
+    assert not target.exists()
+    asked.clear()
+    download.install_files(model, target)
+    # The verified plans are not fetched again, and the checkpoint is asked for from where it broke off.
+    half = len(served[checkpoint]) // 2
+    assert asked == [
+        ("voxtell_v1.1/fold_0/checkpoint_final.pth", half),
+        ("embeddings/voxtell_v1.1/labels.json", 0),
+        ("embeddings/voxtell_v1.1/text_embeddings.npz", 0),
+    ]
+    assert {name: (target / name).read_bytes() for name in model.files} == {name: served[model.url + name] for name in model.files}
+    assert list(target.parent.iterdir()) == [target]
 
 
 def test_a_model_behind_a_sign_in_installs_only_from_a_downloaded_zip(tmp_path, monkeypatch):
