@@ -293,7 +293,20 @@ export interface InteractiveScissors {
   vertices: [number, number][];
   ras_to_clip: number[][];
 }
+/** The prompts a viewer draws and picks. Each has a place in the scan. */
 export type InteractivePrompt = InteractivePoint | InteractiveDrawing | InteractiveScissors;
+/**
+ * A description VoxTell segments in the whole scan, as its own Apply step. It has no place, so
+ * no viewer gets one. The text can hold patient details: it lives only in the draft.
+ */
+export interface InteractiveText {
+  id: string;
+  kind: 'text';
+  include: boolean;
+  text: string;
+}
+/** A draft's prompts: the marks the viewers draw, and descriptions only the panel shows. */
+export type DraftPrompt = InteractivePrompt | InteractiveText;
 export interface InteractiveOptions {
   autozoom: boolean;
   start_empty: boolean;
@@ -330,6 +343,8 @@ export interface InteractiveStatus {
   reason?: string;
   license?: string;
   inference_paths?: InferencePathRow[];
+  /** VoxTell, which finds a described structure. `free_text` is the optional encoder for phrases outside its list. */
+  text?: { available: boolean; reason?: string | null; free_text?: boolean; phrases?: number | null; license?: string };
 }
 export interface InteractiveBatch {
   end: number;
@@ -350,7 +365,7 @@ export interface InteractiveReview {
   structure_id: string;
   generation: number;
   status: 'draft' | 'predicting' | 'ready' | 'accepting' | 'accepted' | 'discarded';
-  prompts: InteractivePrompt[];
+  prompts: DraftPrompt[];
   options?: InteractiveOptions;
   relationship?: SegmentRelationship;
   relationship_dirty?: boolean;

@@ -8,7 +8,7 @@ import type {
   Operation,
   ReviewStatus,
   InteractiveOptions,
-  InteractivePrompt,
+  DraftPrompt,
   InteractiveReview,
   InteractiveRunChoice,
   InteractiveStatus,
@@ -209,6 +209,9 @@ export const api = {
     return request<Job>(`${caseUrl(id)}/corrections`, { method: 'POST', body: data });
   },
   interactiveStatus: () => request<InteractiveStatus>('/api/interactive/status'),
+  /** VoxTell phrases for a typed fragment, for the Describe field's list. The text goes in the body, so no URL or access log holds it. */
+  textSuggestions: async (q: string) =>
+    (await request<{ suggestions: string[] }>('/api/interactive/text-suggestions', json('POST', { q: q.slice(0, 200) }))).suggestions,
   interactiveReviews: (id: string) => request<InteractiveReview[]>(`${caseUrl(id)}/reviews`),
   interactiveReview: (id: string, session: string) => request<InteractiveReview>(reviewUrl(id, session)),
   startInteractive: (id: string, revision: string, structure: string, relationship?: SegmentRelationship, method?: InteractiveReview['method']) =>
@@ -219,7 +222,7 @@ export const api = {
     id: string,
     session: string,
     generation: number,
-    prompts: InteractivePrompt[],
+    prompts: DraftPrompt[],
     options?: InteractiveOptions,
     relationship?: SegmentRelationship,
   ) => request<InteractiveReview>(reviewUrl(id, session), json('PATCH', { expected_generation: generation, prompts, options, relationship })),

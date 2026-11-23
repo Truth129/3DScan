@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/lib/api';
 import { InteractiveController } from '../src/lib/interactive-controller';
 import { normalizeRelationship, relationshipError, reviewCandidateHasChanges } from '../src/lib/interactive-review';
-import type { InteractiveOptions, InteractivePrompt, InteractiveReview, SegmentRelationship, Structure } from '../src/types';
+import type { DraftPrompt, InteractiveOptions, InteractiveReview, SegmentRelationship, Structure } from '../src/types';
 
 const independent = (): SegmentRelationship => ({ kind: 'independent', exclusive_with: [] });
 const subdivision = (): SegmentRelationship => ({ kind: 'subdivision', exclusive_with: ['liver'] });
@@ -41,14 +41,7 @@ function fixture(initial?: InteractiveReview, defaultPolicy = independent()) {
       return clone(remote);
     }),
     interactivePrompts: vi.fn(
-      async (
-        _case: string,
-        _sid: string,
-        generation: number,
-        prompts: InteractivePrompt[],
-        options?: InteractiveOptions,
-        relationship?: SegmentRelationship,
-      ) => {
+      async (_case: string, _sid: string, generation: number, prompts: DraftPrompt[], options?: InteractiveOptions, relationship?: SegmentRelationship) => {
         expect(generation).toBe(remote!.generation);
         remote = {
           ...remote!,

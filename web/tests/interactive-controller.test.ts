@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InteractiveController } from '../src/lib/interactive-controller';
 import { ApiError } from '../src/lib/api';
 import { reviewRunPath } from '../src/lib/inference-path';
-import type { InteractiveMethod, InteractiveOptions, InteractivePrompt, InteractiveReview } from '../src/types';
+import type { DraftPrompt, InteractiveMethod, InteractiveOptions, InteractivePrompt, InteractiveReview } from '../src/types';
 
 const point = (id: string): InteractivePrompt => ({ id, kind: 'point', include: true, ras: [1, 2, 3] });
 const options: InteractiveOptions = { autozoom: true, start_empty: false };
@@ -28,7 +28,7 @@ function fixture(initial?: InteractiveReview, method: InteractiveMethod = 'nnint
       remote = { ...base(), method };
       return clone(remote);
     }),
-    interactivePrompts: vi.fn(async (_case: string, _id: string, generation: number, prompts: InteractivePrompt[], nextOptions?: InteractiveOptions) => {
+    interactivePrompts: vi.fn(async (_case: string, _id: string, generation: number, prompts: DraftPrompt[], nextOptions?: InteractiveOptions) => {
       if (!remote || generation !== remote.generation) throw new ApiError(409, 'Generation changed');
       remote = { ...remote, generation: generation + 1, prompts: clone(prompts), options: { ...(nextOptions ?? options) }, dirty: true };
       return clone(remote);
@@ -227,6 +227,25 @@ describe('running on a chosen card', () => {
     await rerun.controller.load();
     await rerun.controller.apply(false, { inference_path: 'nvidia', replay: true }, true);
     expect(rerun.reader.predictInteractive).toHaveBeenCalledExactlyOnceWith('case', 'draft', 1, false, { inference_path: 'nvidia', replay: true }, true);
+  });
+  it('sends Include only adds with a description as with any run, and takes out one the server refuses, with the reason on screen', async () => {
+    const description: DraftPrompt = { id: 'find', kind: 'text', include: true, text: 'left kidney' };
+    const { controller, reader } = fixture();
+    await controller.load();
+    controller.append(point('before'));
+    controller.append(description);
+    await controller.apply(false, undefined, true);
+    expect(reader.interactivePrompts.mock.lastCall![3]).toEqual([point('before'), description]);
+    // The server guards the mark's step and never the description's.
+    expect(reader.predictInteractive).toHaveBeenCalledExactlyOnceWith('case', 'draft', 1, false, undefined, true);
+    const refused = fixture(base());
+    await refused.controller.load();
+    const reason = 'VoxTell does not know this description. Pick a suggested phrase, or install the optional text encoder for free text.';
+    refused.reader.interactivePrompts.mockRejectedValueOnce(new ApiError(400, reason));
+    refused.controller.append({ ...description, id: 'unknown' });
+    await refused.controller.apply();
+    expect([refused.controller.prompts, refused.controller.error, refused.controller.working, refused.controller.canUndo]).toEqual([[], reason, false, false]);
+    expect(refused.reader.predictInteractive).not.toHaveBeenCalled();
   });
   it('sends a fifth argument only when there is a choice, for marks or a whole-mask refine with none', async () => {
     const { controller, reader } = fixture();

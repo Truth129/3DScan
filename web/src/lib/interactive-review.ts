@@ -1,9 +1,11 @@
 import type {
+  DraftPrompt,
   Geometry,
   InteractiveMethod,
   InteractivePoint,
   InteractivePrompt,
   InteractiveReview,
+  InteractiveText,
   InteractiveTool,
   Point,
   SegmentRelationship,
@@ -17,6 +19,11 @@ import { inverseAffine, transformPoint } from './ct-reslice';
 export function reviewMethod(review?: Pick<InteractiveReview, 'method'>): InteractiveMethod {
   return review?.method === 'direct' ? 'direct' : 'nninteractive';
 }
+
+export const isTextPrompt = (prompt: DraftPrompt): prompt is InteractiveText => prompt.kind === 'text';
+/** What the viewers may draw: a description has no place, and they read every prompt's position. */
+export const viewerPrompts = (prompts: readonly DraftPrompt[]): InteractivePrompt[] =>
+  prompts.filter((prompt): prompt is InteractivePrompt => !isTextPrompt(prompt));
 
 /** Only explicit IDs carry relationship meaning; display names are never inferred. */
 export function normalizeRelationship(value?: SegmentRelationship): SegmentRelationship {

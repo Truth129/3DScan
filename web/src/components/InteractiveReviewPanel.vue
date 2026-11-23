@@ -1,8 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue';
+import { TextSearch } from '@lucide/vue';
 import { api } from '../lib/api';
 import { InteractiveController } from '../lib/interactive-controller';
-import { newReviewPrompt, normalizeRelationship, pendingReviewTargets, reviewCandidateHasChanges, reviewMethod } from '../lib/interactive-review';
+import {
+  isTextPrompt,
+  newReviewPrompt,
+  normalizeRelationship,
+  pendingReviewTargets,
+  reviewCandidateHasChanges,
+  reviewMethod,
+  viewerPrompts,
+} from '../lib/interactive-review';
 import { prettyName } from '../lib/geometry';
 import {
   otherPathReasons,
@@ -104,6 +113,11 @@ const growThreshold = ref<GrowThreshold>(0.1),
 const selectedStructure = computed(() => props.structures.find(item => item.id === props.selected));
 // Offered on CAS-Net's segment, and enabled only when its run stored the probability.
 const growOffered = computed(() => !!selectedStructure.value?.growable || selectedStructure.value?.task === 'imagecasx_cas_net');
+// A description for VoxTell. Typed text can hold patient details, so it stays in this page and the draft, never in storage.
+const describe = ref(''),
+  suggestions = ref<string[]>([]);
+let suggestTimer: ReturnType<typeof setTimeout> | undefined,
+  suggestAsked = 0;
 const scissorsShape = ref<ScissorsShape>('freehand'),
   scissorsOperation = ref<ScissorsOperation>('erase_inside');
 const controller = shallowRef<InteractiveController>(),
@@ -179,6 +193,21 @@ const pendingMarks = computed(() => {
   void tick.value;
   return current.value?.pendingMarks ?? 0;
 });
+// A description at or after the server's applied count has not run (cancelled, failed or waiting), unless a run is on now.
+const textSteps = computed(() => {
+  void tick.value;
+  const value = current.value;
+  return value?.prompts.flatMap((item, index) => (isTextPrompt(item) ? [{ ...item, pending: !value.working && index >= value.appliedCount }] : [])) ?? [];
+});
+const textPending = computed(() => textSteps.value.some(item => item.pending));
+const markCount = computed(() => {
+  void tick.value;
+  return (current.value?.prompts.length ?? 0) - textSteps.value.length;
+});
+// The server runs any pending marks as one step first, then the description as a step of its own.
+const canFind = computed(
+  () => !!runtime.value?.text?.available && !!describe.value.trim() && !disabled.value && policyValid.value && !pathRun(runPath.value, 1, false).stopped,
+);
 const runPath = computed(() => reviewRunPath(method.value, runtime.value, reviewPath.value, view.value, current.value?.working));
 const pathLine = computed(() =>
   pathStatus(
@@ -219,7 +248,7 @@ function publish() {
   // Applied direct strokes are already represented by the exact mask overlay.
   // Retain vectors locally for undo without covering the result with old ink.
   const visible = method.value === 'direct' && value?.candidate ? value.prompts.slice(value.appliedCount) : (value?.prompts ?? []);
-  emit('prompts', discarding.value ? [] : visible);
+  emit('prompts', discarding.value ? [] : viewerPrompts(visible));
 }
 const rememberedTargetKey = (caseId = props.caseId, revisionId = props.revisionId) => `scan3d-review-target:${caseId}:${revisionId}`;
 async function discoverTargets() {
@@ -260,8 +289,9 @@ async function createTarget() {
   creating.value = true;
   createError.value = '';
   try {
+    const name = newName.value.trim();
     const review = await api.createInteractiveStructure(caseId, revisionId, {
-      name: newName.value.trim(),
+      name,
       group: newGroup.value.trim() || 'Custom',
       color: newColor.value,
       relationship: newRelationship.value,
@@ -307,6 +337,8 @@ async function createTarget() {
     showCandidate.value = true;
     include.value = true;
     chooseTool(method.value === 'direct' ? 'scribble' : 'point');
+    // The name is often what VoxTell would be asked to find.
+    if (method.value === 'nninteractive') describe.value = name;
   } catch (reason) {
     if (identity === identityVersion) createError.value = reason instanceof Error ? reason.message : String(reason);
   } finally {
@@ -467,6 +499,10 @@ const REMOVE_PAUSE_MS = 350;
 let removeClick = -Infinity;
 /** The mark whose removal would discard the result on screen, after one click on it. */
 const armed = ref('');
+const armedText = computed(() => {
+  void tick.value;
+  return !!armed.value && !!current.value?.prompts.some(item => item.id === armed.value && isTextPrompt(item));
+});
 function removeMark(id: string) {
   const value = current.value,
     index = value?.prompts.findIndex(item => item.id === id) ?? -1,
@@ -497,6 +533,23 @@ async function run(full: boolean, choice?: InteractiveRunChoice) {
 async function apply(full = false) {
   const { stopped, choice } = pathRun(runPath.value, pendingMarks.value, full);
   if (!disabled.value && policyValid.value && !stopped) await run(full, choice);
+}
+/**
+ * Adds the description and runs it at once, after any pending marks, as Run AI would. Include adds
+ * what VoxTell finds and Exclude removes it; the server never guards that step. A refused phrase is
+ * taken out again, with the reason on screen. The field empties only once the draft holds the
+ * description, so after a conflict the text is still there to Find again.
+ */
+async function findText() {
+  const value = current.value,
+    text = describe.value.trim().replace(/\s+/g, ' '),
+    id = crypto.randomUUID();
+  if (!value || !text || !canFind.value) return;
+  value.append({ id, kind: 'text', include: include.value, text });
+  if (!value.prompts.some(item => item.id === id)) return;
+  await run(false, pathRun(runPath.value, 1, false).choice);
+  const saved = !!value.job || !!value.review?.prompts.some(item => item.id === id);
+  if (current.value === value && saved && describe.value.trim().replace(/\s+/g, ' ') === text) describe.value = '';
 }
 // apply() saves unsaved marks first. reload() would clear their timer and drop them, and
 // it would reset undo history, so a re-run goes through the same request as Run AI.
@@ -613,6 +666,7 @@ watch(
     createError.value = '';
     methodError.value = '';
     newName.value = '';
+    describe.value = '';
     showCandidate.value = true;
     void discoverTargets();
   },
@@ -649,6 +703,24 @@ watch(
     }
   },
 );
+// Suggestions follow the typing, a moment after it pauses. Find checks the phrase whatever they say.
+watch(describe, value => {
+  clearTimeout(suggestTimer);
+  const query = value.trim().replace(/\s+/g, ' '),
+    asked = ++suggestAsked;
+  if (!query || !runtime.value?.text?.available) {
+    suggestions.value = [];
+    return;
+  }
+  suggestTimer = setTimeout(async () => {
+    try {
+      const values = await api.textSuggestions(query);
+      if (!disposed && asked === suggestAsked) suggestions.value = values;
+    } catch {
+      /* The list is a help; typing goes on without it. */
+    }
+  }, 250);
+});
 watch(method, value => {
   native.value = true;
   include.value = true;
@@ -710,6 +782,7 @@ watch(
 );
 onBeforeUnmount(() => {
   disposed = true;
+  clearTimeout(suggestTimer);
   identityVersion++;
   targetVersion++;
   for (const value of controllers.values()) value.dispose();
@@ -788,8 +861,8 @@ defineExpose({
     </header>
     <div ref="messages" class="review-messages" role="group" aria-label="Review messages" tabindex="0">
       <p v-if="armed" class="review-alert" role="status">
-        This mark was already run. Removing it discards the result on screen; Run AI then makes a new one from the marks that remain. Click the mark again to
-        remove it.
+        {{ armedText ? 'This description was already run.' : 'This mark was already run.' }} Removing it discards the result on screen; Run AI then makes a new
+        one from the marks that remain. {{ armedText ? 'Press × again to remove it.' : 'Click the mark again to remove it.' }}
       </p>
       <p v-if="current?.error" class="review-alert" role="alert">
         {{ current.error }} <button v-if="current.conflict" class="text-button" @click="current.reload()">Reload saved work</button>
@@ -985,6 +1058,29 @@ defineExpose({
             <button :class="{ active: include }" :aria-pressed="include" :disabled="disabled" @click="include = true">+ Include</button
             ><button :class="{ active: !include }" :aria-pressed="!include" :disabled="disabled" @click="include = false">− Exclude</button>
           </div>
+          <form v-if="runtime?.text?.available" class="review-text-prompt" @submit.prevent="findText">
+            <label class="review-text-field"
+              >Describe<input
+                :value="describe"
+                aria-label="Describe the structure"
+                maxlength="200"
+                list="review-text-suggestions"
+                placeholder="e.g. left kidney"
+                autocomplete="off"
+                :disabled="disabled"
+                @input="describe = ($event.target as HTMLInputElement).value" /><datalist id="review-text-suggestions">
+                <option v-for="phrase in suggestions" :key="phrase" :value="phrase" /></datalist></label
+            ><button class="button secondary compact review-find" type="submit" :disabled="!canFind"><TextSearch aria-hidden="true" />Find</button>
+          </form>
+          <p v-else-if="runtime?.available && runtime.text" class="review-text-note">
+            {{ runtime.text.reason || 'VoxTell is not installed on the workstation.' }}
+          </p>
+          <ul v-if="textSteps.length" class="review-text-steps" aria-label="Descriptions in this draft">
+            <li v-for="item in textSteps" :key="item.id">
+              <span>“{{ item.text }}” · {{ item.include ? 'Include' : 'Exclude' }}<template v-if="item.pending"> · not run</template></span
+              ><button class="text-button" :aria-label="`Remove the description “${item.text}”`" :disabled="disabled" @click="removeMark(item.id)">×</button>
+            </li>
+          </ul>
         </template>
         <label v-if="tool === 'scribble'" class="review-brush"
           >Radius<span><input v-model.number="radius" type="number" aria-label="Brush radius in millimetres" min=".5" max="30" step=".5" /> mm</span></label
@@ -997,7 +1093,8 @@ defineExpose({
           ><span class="spinner"></span>{{ current.accepted ? 'Opening the saved revision…' : current.job?.stage || 'Processing on workstation…'
           }}<button v-if="!current.accepted" class="text-button" @click="current.cancel()">Cancel</button></span
         ><span v-else
-          >{{ current.prompts.length }} {{ current.prompts.length === 1 ? 'gesture' : 'gestures' }} ·
+          >{{ markCount }} {{ markCount === 1 ? 'gesture' : 'gestures'
+          }}<template v-if="textSteps.length"> · {{ textSteps.length }} {{ textSteps.length === 1 ? 'description' : 'descriptions' }}</template> ·
           {{
             current.conflict && current.unsaved
               ? 'not saved'
@@ -1108,11 +1205,12 @@ defineExpose({
         <button
           v-if="method === 'nninteractive'"
           class="button secondary compact"
-          :disabled="disabled || !policyValid || (current.options.start_empty && !current.prompts.length) || pathStopsRun(true)"
+          :disabled="disabled || !policyValid || (current.options.start_empty && !current.prompts.length) || textPending || pathStopsRun(true)"
           @click="apply(true)"
         >
           Refine whole mask
         </button>
+        <p v-if="method === 'nninteractive' && textPending">Run the description first, then refine the whole mask.</p>
         <template v-if="runPath.id">
           <label class="review-run-on"
             >{{ runPath.locked ? 'Re-run draft on' : 'Run on'
@@ -1138,8 +1236,9 @@ defineExpose({
           Save a correction before switching to optional AI assist. Apply edits previews the mask and surface; Save creates a revision.
         </p>
         <p v-else>
-          AI hints can change the mask beyond your marks. The installed model supports 2D boxes. Drafts save automatically; Run AI previews a prediction and
-          Save creates a revision.
+          AI hints can change the mask beyond your marks. The installed model supports 2D boxes. Find asks VoxTell for a described structure in the whole scan,
+          as a step of its own: Include adds what it finds and Exclude removes it. Drafts save automatically; Run AI previews a prediction and Save creates a
+          revision.
         </p>
       </div>
     </div>
@@ -1346,6 +1445,64 @@ defineExpose({
   flex: 0 1 140px;
   min-width: 0;
   padding: 5px 6px;
+  font-size: 11px;
+}
+/* Describe takes the width, and Find keeps its own beside it. */
+.review-text-prompt {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+}
+.review-text-field {
+  display: grid;
+  flex: 1 1 0;
+  gap: 3px;
+  min-width: 0;
+  font-size: 10px;
+  color: #bac6c0;
+}
+.review-text-field input {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 7px;
+  font-size: 11px;
+}
+.review-toolbar .review-find {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.review-text-note {
+  margin: 0;
+  font-size: 10px;
+  color: #a2b0a9;
+}
+/* No viewer draws a description, so the draft's descriptions are listed here, each with its ×. */
+.review-text-steps {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 10px;
+  color: #cdd8d3;
+}
+.review-text-steps li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.review-text-steps span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.review-text-steps .text-button {
+  flex: none;
+  padding: 0 6px;
   font-size: 11px;
 }
 .review-toolbar-context {

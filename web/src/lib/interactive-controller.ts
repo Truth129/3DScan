@@ -1,9 +1,9 @@
 import { api, ApiError } from './api';
-import type { InteractiveMethod, InteractiveOptions, InteractivePrompt, InteractiveReview, InteractiveRunChoice, Job, SegmentRelationship } from '../types';
+import type { DraftPrompt, InteractiveMethod, InteractiveOptions, InteractiveReview, InteractiveRunChoice, Job, SegmentRelationship } from '../types';
 import { normalizeRelationship, reviewMethod } from './interactive-review';
 
 interface Snapshot {
-  prompts: InteractivePrompt[];
+  prompts: DraftPrompt[];
   options: InteractiveOptions;
   relationship: SegmentRelationship;
 }
@@ -20,7 +20,7 @@ const signature = (value: unknown) =>
     }
     return item;
   });
-const snapshot = (prompts: InteractivePrompt[], options: InteractiveOptions, relationship?: SegmentRelationship): Snapshot => ({
+const snapshot = (prompts: DraftPrompt[], options: InteractiveOptions, relationship?: SegmentRelationship): Snapshot => ({
   prompts: structuredClone(prompts),
   options: { ...options },
   relationship: normalizeRelationship(relationship),
@@ -44,7 +44,7 @@ type Reader = Pick<
 /** Local gesture history is independent of WAN writes. One queue saves the newest snapshot. */
 export class InteractiveController {
   review?: InteractiveReview;
-  prompts: InteractivePrompt[] = [];
+  prompts: DraftPrompt[] = [];
   options = initialOptions();
   relationship = normalizeRelationship();
   loaded = false;
@@ -78,7 +78,7 @@ export class InteractiveController {
   private ownSave?: string;
   /** Results this draft has shown, for an Undo or Redo onto one of their steps. */
   private results: {
-    prompts: InteractivePrompt[];
+    prompts: DraftPrompt[];
     options: InteractiveOptions;
     relationship: SegmentRelationship;
     candidate: NonNullable<InteractiveReview['candidate']>;
@@ -259,7 +259,7 @@ export class InteractiveController {
     this.persisted = signature(this.history[0]);
     this.conflict = false;
   }
-  edit(prompts: InteractivePrompt[], options = this.options, relationship = this.relationship) {
+  edit(prompts: DraftPrompt[], options = this.options, relationship = this.relationship) {
     if (!this.loaded || this.working || this.conflict) return;
     const next = snapshot(prompts, options, relationship);
     if (signature(next) === signature(this.history[this.cursor])) return;
@@ -275,7 +275,7 @@ export class InteractiveController {
   editRelationship(value: SegmentRelationship) {
     this.edit(this.prompts, this.options, value);
   }
-  append(prompt: InteractivePrompt) {
+  append(prompt: DraftPrompt) {
     if (this.method === 'direct' && prompt.kind !== 'scribble' && prompt.kind !== 'scissors') {
       this.error = 'Direct editing uses Paint and Erase strokes on CT or Scissors in 3D.';
       this.notify();
@@ -443,7 +443,7 @@ export class InteractiveController {
     const number = Number(/(\d+) covers no voxel centre/.exec(reason)?.[1]),
       named = requested.prompts[number - 1],
       refused = new Set(named && !held.has(named.id) ? [named.id] : added.map(item => item.id)),
-      keep = (prompts: InteractivePrompt[]) => prompts.filter(item => !refused.has(item.id));
+      keep = (prompts: DraftPrompt[]) => prompts.filter(item => !refused.has(item.id));
     const history: Snapshot[] = [];
     let cursor = 0;
     this.history.forEach((item, index) => {
@@ -494,7 +494,8 @@ export class InteractiveController {
         return;
       }
       const { id, generation } = this.review;
-      // The server records the guard only on a new step, so a re-run's own steps keep theirs.
+      // The server records the guard only on a new step, so a re-run's own steps keep theirs. It
+      // never records one on a description's step, whose Include adds and Exclude removes anyway.
       const guard = polarityGuard && this.method !== 'direct';
       // One path sends no fifth argument at all, and an unguarded run no sixth, so they stay today's requests.
       const job = await (guard
