@@ -87,7 +87,7 @@ Enabling a modality later makes series already in the library available.
 | `TOTALSEG_WEIGHTS_PATH`              | under `TOTALSEG_HOME_DIR`   | Use weights stored elsewhere.                            |
 | `SCAN3D_NNINTERACTIVE_MODEL`         | `.runtime/nninteractive/…`  | The pinned nnInteractive model folder.                   |
 | `SCAN3D_NNINTERACTIVE_STALL_SECONDS` | built in                    | How long a correction may run without progress.          |
-| `SCAN3D_SEGMENTATION_MODELS`         | `.runtime/segmentation-…`   | Folder that holds the pinned nnU-Net models.             |
+| `SCAN3D_SEGMENTATION_MODELS`         | `.runtime/segmentation-…`   | Pinned nnU-Net models, VoxTell and its text encoder.     |
 | `SCAN3D_MESH_THREADS`                | `16`                        | Threads for mesh generation.                             |
 | `SCAN3D_POSTPROCESS_WORKERS`         | `4`                         | Structures processed at once after segmentation.         |
 | `SCAN3D_DCM2NIIX`                    | `.tools/bin`, then `PATH`   | The DICOM converter.                                     |
@@ -95,6 +95,9 @@ Enabling a modality later makes series already in the library available.
 `SCAN3D_DEVICE` and `SCAN3D_GPU_PROOF` describe the default
 [inference path](INSTALL.md#add-a-second-gpu). A PyTorch build sees only its own vendor's GPUs, so
 `auto` never chooses between AMD and NVIDIA, and the `N` in `gpu:N` counts within one build.
+
+`SCAN3D_SEGMENTATION_MODELS` also holds VoxTell (about 1.8 GB) and its optional text encoder
+(about 8 GB), which **Find** in AI assist reads, so size its disk for them.
 
 `SCAN3D_INFERENCE_PATH_DIR`, when blank, means the default. Adding or moving a proof file needs no
 restart, because the app reads the folder whenever a panel opens or a job starts.

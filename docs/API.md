@@ -325,28 +325,29 @@ relationship}`.
 - `overlaps`: `{id, name, voxel_count, volume_ml, policy: "removed" | "preserved", reason}`.
 - `warnings`: lines to show the reader, copied into the saved revision's `qc`. An nnInteractive
   candidate adds one when it removes 5% or more of the saved mask's interior, voxels over 2 mm
-  deep, more than 40 mm from every mark.
+  deep, more than 40 mm from every mark, unless the draft holds an Exclude `text` prompt. A `text`
+  step that found nothing adds `VoxTell found nothing for this description.`
 - `gpu_name`: the GPU the run measured, when the job named a path and the run reported one. A
   relationship-only Apply keeps the one it reuses.
 
 ## Route index
 
-| Method and path                                                                                                                                                                                      | Purpose                                                             |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `/api/session`, `POST .../sign-out-others`, `POST .../redeem`                                                                                                                                        | [Sign-in](#sign-in-routes)                                          |
-| `/api/people`, `POST /api/people/{id}/...`                                                                                                                                                           | [People](#people-routes)                                            |
-| `GET /api/health`, `/api/imaging-capabilities`, `/api/segmentation-options`, `/api/interactive/status`, `GET`, `PUT`, `DELETE /api/totalsegmentator/license`                                         | [System routes](#system-routes)                                     |
-| `GET /api/agreement`                                                                                                                                                                                 | Pooled [agreement](#agreement) report                               |
-| `GET /api/cases`, `GET`, `PATCH /api/cases/{id}`, `POST .../open`, `.../trash`, `GET /api/trash`, `POST /api/trash/{id}/...`, `GET /api/sizes`, `GET /api/storage`, `POST /api/storage/clear-caches` | Case records and the [Library](#library)                            |
-| `POST /api/cases/demo`, `.../import`, `.../import-local`, `/api/imports/...`                                                                                                                         | [Imports](#imports)                                                 |
-| `/api/orthanc/...`, `/api/cases/{id}/orthanc-series`                                                                                                                                                 | [Orthanc routes](#orthanc-routes)                                   |
-| `/api/archive/...`, `/api/cases/{id}/archive-series`                                                                                                                                                 | [DICOMweb archive](#dicomweb-archive)                               |
-| `POST /api/cases/{id}/process`, `.../segment`, `.../refinements`, `.../activate`                                                                                                                     | [Preparation and segmentation](#preparation-and-segmentation)       |
-| `POST /api/cases/{id}/corrections`, `.../dicom-seg/imports`                                                                                                                                          | [Slicer](#slicer) correction, [DICOM SEG import](#dicom-seg-import) |
-| `GET /api/cases/{id}/images`, `.../images/{image}`                                                                                                                                                   | Image assets                                                        |
-| `GET /api/cases/{id}/jobs`, `/api/jobs/{id}/...`                                                                                                                                                     | A case's jobs, newest first; [Jobs](#jobs)                          |
-| `GET /api/cases/{id}/revisions`, `GET`, `PATCH .../revisions/{rid}`                                                                                                                                  | Revision history, one revision, set review status                   |
-| `/api/cases/{id}/reviews/...`                                                                                                                                                                        | [Correction drafts](#session-routes)                                |
+| Method and path                                                                                                                                                                                        | Purpose                                                             |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------- |
+| `/api/session`, `POST .../sign-out-others`, `POST .../redeem`                                                                                                                                          | [Sign-in](#sign-in-routes)                                          |
+| `/api/people`, `POST /api/people/{id}/...`                                                                                                                                                             | [People](#people-routes)                                            |
+| `GET /api/health`, `/api/imaging-capabilities`, `/api/segmentation-options`, `/api/interactive/status`, `POST /api/interactive/text-suggestions`, `GET`, `PUT`, `DELETE /api/totalsegmentator/license` | [System routes](#system-routes)                                     |
+| `GET /api/agreement`                                                                                                                                                                                   | Pooled [agreement](#agreement) report                               |
+| `GET /api/cases`, `GET`, `PATCH /api/cases/{id}`, `POST .../open`, `.../trash`, `GET /api/trash`, `POST /api/trash/{id}/...`, `GET /api/sizes`, `GET /api/storage`, `POST /api/storage/clear-caches`   | Case records and the [Library](#library)                            |
+| `POST /api/cases/demo`, `.../import`, `.../import-local`, `/api/imports/...`                                                                                                                           | [Imports](#imports)                                                 |
+| `/api/orthanc/...`, `/api/cases/{id}/orthanc-series`                                                                                                                                                   | [Orthanc routes](#orthanc-routes)                                   |
+| `/api/archive/...`, `/api/cases/{id}/archive-series`                                                                                                                                                   | [DICOMweb archive](#dicomweb-archive)                               |
+| `POST /api/cases/{id}/process`, `.../segment`, `.../refinements`, `.../activate`                                                                                                                       | [Preparation and segmentation](#preparation-and-segmentation)       |
+| `POST /api/cases/{id}/corrections`, `.../dicom-seg/imports`                                                                                                                                            | [Slicer](#slicer) correction, [DICOM SEG import](#dicom-seg-import) |
+| `GET /api/cases/{id}/images`, `.../images/{image}`                                                                                                                                                     | Image assets                                                        |
+| `GET /api/cases/{id}/jobs`, `/api/jobs/{id}/...`                                                                                                                                                       | A case's jobs, newest first; [Jobs](#jobs)                          |
+| `GET /api/cases/{id}/revisions`, `GET`, `PATCH .../revisions/{rid}`                                                                                                                                    | Revision history, one revision, set review status                   |
+| `/api/cases/{id}/reviews/...`                                                                                                                                                                          | [Correction drafts](#session-routes)                                |
 
 Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 
@@ -412,8 +413,22 @@ service and stores it. `DELETE` removes it, and both changes are 409 while any j
 running.
 
 **`GET /api/interactive/status`** returns `{installed, version, model_available, available, reason,
-model_id, model_revision, license, capabilities, inference_paths}`, from packages and files only.
-`capabilities` are `point`, `bbox2d`, `scribble`, `lasso` and `initial_label`, with `bbox3d` false.
+model_id, model_revision, license, capabilities, text, inference_paths}`, from packages and files
+only. `capabilities` are `point`, `bbox2d`, `scribble`, `lasso` and `initial_label`, with `bbox3d`
+false, and `text`, true when VoxTell can run a [description](#prompts).
+
+- `text` holds `available`, `reason`, `installed`, `model_available`, `free_text`, `phrases`,
+  `license`, `model_id` and `version`. `reason` says what to install. `installed` covers the
+  `voxtell` and `transformers` packages. `free_text` is true when the optional text encoder is
+  installed. `phrases` counts the phrase bank, or is null.
+
+**`POST /api/interactive/text-suggestions`** takes `{q}` and returns `{suggestions}`: up to 20
+phrase-bank phrases for a typed fragment, ignoring case.
+
+- Phrases `q` starts come first, then phrases with a word it starts, then any containing it.
+- Within each group, phrases whose rarest word is shared by more phrases come first, which puts
+  misspellings last, then shorter, then alphabetical.
+- The list is empty when VoxTell cannot run, and a `q` over 200 characters is 400.
 
 [Listing paths](#listing-paths) describes `inference_paths`.
 
@@ -648,9 +663,12 @@ marks with no `candidate`, whose applied steps it repeats. See [Choosing a path]
 - `full_refine` (nnInteractive only) refines the whole mask from the current candidate, and can take
   longer than a local correction. Earlier marks keep guiding later runs. If it fails or is cancelled
   with nothing pending, the earlier candidate returns under a fresh alias and can be accepted.
-- `polarity_guard` (nnInteractive only) guards the step this run adds for pending marks: if they are
-  all Include, no voxel is removed, and if all Exclude, none is added. Mixed marks and the
-  whole-mask pass are unguarded, and replayed steps keep their own records.
+- **Pending descriptions.** Pending prompts that include a `text` prompt run as several steps, in
+  order: each description alone, and each run of marks before, between or after them as one step.
+  `full_refine` with a pending description is 400.
+- `polarity_guard` (nnInteractive only) guards each step this run adds for pending marks: if a
+  step's marks are all Include, no voxel is removed, and if all Exclude, none is added. Mixed marks,
+  a `text` step and the whole-mask pass are unguarded, and replayed steps keep their own records.
 
 **`POST .../reviews/{sid}/accept`** takes `{generation}` and returns a `review_accept` job, which
 marks the new revision `corrected`. The candidate must be current and change masks or relationships,
@@ -673,8 +691,10 @@ completed candidates survive a restart.
 | `lasso`    | `axis`, `index`, `vertices`, at least 3 with nonzero area              | nnInteractive |
 | `scribble` | `axis`, `index`, `vertices`, at least 2; `radius_mm` 0.5–30, default 3 | Both          |
 | `scissors` | `operation`, `shape`, `vertices`, `ras_to_clip`; `include: false`      | Direct        |
+| `text`     | `text`: 1–200 printable characters, single spaces between words        | nnInteractive |
 
-- **Limits.** 128 prompts, 2048 vertices per gesture, 8192 vertices per draft.
+- **Limits.** 128 prompts, descriptions included, 2048 vertices per gesture, 8192 vertices per
+  draft.
 - **Points** must lie inside the reference grid. An omitted `kind` means `point`.
 - **Drawings.** `axis` is native i, j or k (0, 1, 2), and `index` an integer slice. u, v are the two
   remaining axes in increasing order, as continuous voxel-centre coordinates within `[0, shape-1]`.
@@ -688,6 +708,17 @@ completed candidates survive a restart.
   (four ordered axis-aligned corners) or `circle`. A cut covers the segment's whole depth.
 - **Scissors geometry.** `vertices` are 3–2048 screen points within [−1, 1]. `ras_to_clip` is an
   invertible orthographic 4×4 matrix; perspective is refused.
+- **Descriptions.** A `text` prompt asks VoxTell, a research model, to find the described structure
+  in the whole scan. `text` has no space at either end, is stored as sent and matches ignoring case.
+  Without the optional text encoder, only the 14,194 phrases of VoxTell's bank work.
+- **Description steps.** Include adds VoxTell's mask to the working mask, and Exclude removes it.
+  With `start_empty`, an Include as the first step gives VoxTell's mask alone. Each description is
+  an Apply step of its own ([predict](#session-routes)), and later marks refine its result.
+- **Description refusals.** Saving a new description VoxTell cannot run is 400, with the reason; one
+  already in the draft is kept. A run fails on a path whose environment lacks VoxTell, or naming a
+  VoxTell file that differs from its pinned hash. No 400 refusal, failure or job stage repeats the
+  text, and a 422 on a draft or text-suggestions lists FastAPI's errors without their `input` or
+  `ctx`.
 
 `options` defaults to `{autozoom: true, start_empty: false}`. `start_empty` changes the proposal's
 initialization, not the saved mask. Changing options resets applied boundaries.
@@ -833,6 +864,21 @@ A saved correction's `operation.runtime` records what made its candidate:
 - **nnInteractive replay check.** When a refused stored result was still trusted, `replay_check` is
   `{batches, changed_voxels}` from comparing the replay with it at that step, and moved voxels add a
   candidate warning.
+- **VoxTell.** A run with a `text` prompt adds `voxtell`, with `model_id`, `model_version`,
+  `model_repository`, `license`, `checkpoint_sha256`, `voxtell_version`, `transformers_version`,
+  `axis_order` and `text_encoder`, which is `{id, version, license, sha256}` when the text encoder
+  read a description in the draft's steps, else null.
+- **Where the text is.** A description's words are in the draft's `prompts`, the job payload, the
+  candidate's `prompts_snapshot` and `provenance.prompts`, and the saved revision's
+  `operation.prompts` and `operation.runtime.prompts`.
+- **VoxTell steps.** Each description this run applied adds a `batch_statistics` entry with
+  `kind: "text"`, `include`, `embedding` (`bank` or `encoder`), `found_voxels`, `changed_voxels`,
+  `patches`, `seconds` and `on_device`. `on_device` is false on the CPU, and when the GPU ran out of
+  memory and the pass ran again with its sums in main memory.
+- **VoxTell identity.** `voxtell_sha256`, and `text_encoder_sha256` when the encoder was needed,
+  join the identity a stored result must match to restore. Another VoxTell model, package or engine
+  build, or a change to the code that returns its mask to the scan's grid, replays the draft
+  instead.
 - **Direct edit.** `device: "cpu"` and no GPU or PyTorch keys.
 - **Relationship-only.** Its prediction's provenance, or `engine: "mask-relationship-processing"`
   and none of these keys with no prediction to reuse.

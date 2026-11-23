@@ -533,6 +533,27 @@ A warning in the review panel's messages says when a result removes 5% or more o
 part over 2 mm inside, more than 40 mm from every mark. The volume line can hide such a loss, so
 check the whole structure on the CT and in 3D before saving.
 
+**Describe** and **Find** ask VoxTell, a research model, for a structure described in words, such
+as `left kidney`, in the whole scan. It is [installed separately](INSTALL.md#ai-models), and its
+weights are for noncommercial use only. Suggestions come from its 14,194 phrases; other wording
+needs its optional text encoder. Without VoxTell, the panel says why in place of the field.
+
+1. Choose **+ Include** to add what VoxTell finds to the mask, or **− Exclude** to remove it.
+2. Type a description or pick a suggestion, then choose **Find**. It runs at once: anything
+   pending runs first, as **Run AI** would run it, then the description as a step of its own.
+
+- **Include only adds** guards the pending marks that run with it, never a description.
+- With **Start from an empty mask**, an Include description as the first step replaces the segment
+  with what VoxTell finds.
+- Marks after it refine its result. The draft's descriptions are listed under the field, with
+  **not run** on one no result holds yet, and **×** removes one as **Remove mark** removes a mark.
+- **Refine whole mask** waits while a description has not run; **Run AI** runs it.
+- VoxTell can find nothing, which a warning says, or mark a structure that is not there. No
+  far-from-marks warning covers a draft with an Exclude description, so check the whole result.
+- A description VoxTell does not know stays in the field, and a message gives the reason. Pick a
+  suggestion, or install the text encoder.
+- The description is saved with the draft and the revision, so leave patient details out of it.
+
 **Options +** holds:
 
 - **Native slice planes**, required for hint brush, lasso and box
@@ -580,6 +601,9 @@ from the removed GPU keeps **Re-run on this GPU**, even with one GPU left. If th
 
 Choose **+ Add segment**, enter a **Name**, **Group** and **Color**, choose a relationship, then
 **Create empty segment**. Mark its extent on the CT, apply, inspect and choose **Save new segment**.
+
+In **AI assist**, **Describe** starts with the new segment's name. Choose **Find** to have VoxTell
+draw it, edit the words first if needed, then refine the result with marks.
 
 A scan with no segmentation needs no model run first: choose **+ Add segment** in the top bar or
 **+ Add segment by hand** under **Segments**. Review opens on that form, in **Direct edit**. Saving

@@ -1,9 +1,10 @@
 # Architecture
 
 3DScan is a local workbench for reviewing AI segmentation of CT scans. It imports DICOM, runs
-TotalSegmentator on request, lets a reader correct masks by hand or with nnInteractive, keeps an
-exact history of saved changes, and shows the result in a browser viewer. It is for research use
-and complements a diagnostic viewer rather than replacing one.
+TotalSegmentator on request, lets a reader correct masks by hand or with nnInteractive, which can
+start from a structure VoxTell finds from a description, keeps an exact history of saved changes,
+and shows the result in a browser viewer. It is for research use and complements a diagnostic
+viewer rather than replacing one.
 
 [API.md](API.md) is the HTTP contract and data model. To run the software, see
 [INSTALL.md](INSTALL.md), [CONFIGURATION.md](CONFIGURATION.md), [USER_GUIDE.md](USER_GUIDE.md),
@@ -26,17 +27,17 @@ and complements a diagnostic viewer rather than replacing one.
 
 ## Components
 
-| Where    | Component            | Role                                                                                  |
-| -------- | -------------------- | ------------------------------------------------------------------------------------- |
-| Server   | API process          | `scan3d serve`: FastAPI, two lane threads, the janitor, CPU pools, built viewer files |
-| Server   | TotalSegmentator     | A subprocess per task, started by the GPU lane in the job's interpreter               |
-| Server   | nnU-Net worker       | The same kind of subprocess for a pinned nnU-Net model                                |
-| Server   | nnInteractive worker | A long-lived supervised child with the warm model for one inference path              |
-| Browser  | Main thread          | Vue 3 workspace, Cornerstone3D, vtk.js and Three.js rendering                         |
-| Browser  | CT worker            | Web Worker that decodes slabs, holds the source and reslices frames                   |
-| Optional | Orthanc              | A separate DICOM server, reached only over its REST API                               |
-| Optional | DICOMweb archive     | Any archive reached over QIDO-RS, WADO-RS and STOW-RS                                 |
-| Optional | DICOM nodes          | Receivers of direct sends by C-STORE                                                  |
+| Where    | Component            | Role                                                                                                |
+| -------- | -------------------- | --------------------------------------------------------------------------------------------------- |
+| Server   | API process          | `scan3d serve`: FastAPI, two lane threads, the janitor, CPU pools, built viewer files               |
+| Server   | TotalSegmentator     | A subprocess per task, started by the GPU lane in the job's interpreter                             |
+| Server   | nnU-Net worker       | The same kind of subprocess for a pinned nnU-Net model                                              |
+| Server   | nnInteractive worker | A long-lived supervised child with the warm nnInteractive and VoxTell models for one inference path |
+| Browser  | Main thread          | Vue 3 workspace, Cornerstone3D, vtk.js and Three.js rendering                                       |
+| Browser  | CT worker            | Web Worker that decodes slabs, holds the source and reslices frames                                 |
+| Optional | Orthanc              | A separate DICOM server, reached only over its REST API                                             |
+| Optional | DICOMweb archive     | Any archive reached over QIDO-RS, WADO-RS and STOW-RS                                               |
+| Optional | DICOM nodes          | Receivers of direct sends by C-STORE                                                                |
 
 ### Code map
 
@@ -53,6 +54,7 @@ and complements a diagnostic viewer rather than replacing one.
 | `scan3d/totalspineseg.py`                                               | TotalSpineSeg's grids and disc and vertebra numbering   |
 | `scan3d/review.py`, `relationships.py`, `direct_edit.py`, `scissors.py` | Correction sessions and deterministic edits             |
 | `scan3d/interactive*.py`                                                | nnInteractive engine, worker, batching, prompts         |
+| `scan3d/voxtell.py`, `voxtell_engine.py`                                | VoxTell descriptions: status, phrase bank, engine       |
 | `scan3d/inference_paths.py`                                             | Inference paths: discovery, binding, child environment  |
 | `scan3d/imaging.py`, `surfaces.py`, `surface_glb.py`                    | Masks, measurements, slice geometry, GLB surfaces       |
 | `scan3d/review_volume.py`, `volume_mask_union.py`                       | Volume and frame transport, display unions              |
@@ -92,7 +94,7 @@ flowchart TD
   SAVE --> VIEW
   VIEW --> METHOD{"Correction method"}
   METHOD --> DIRECT["Direct paint, erase, 3D scissors<br/>CPU lane"]
-  METHOD --> AI["nnInteractive prompts<br/>GPU lane, supervised worker"]
+  METHOD --> AI["nnInteractive prompts and VoxTell descriptions<br/>GPU lane, supervised worker"]
   DIRECT --> CANDIDATE["Candidate masks<br/>Overlap policy and change summary"]
   AI --> CANDIDATE
   CANDIDATE --> PREVIEW["Linked candidate preview"]
@@ -212,7 +214,7 @@ process per data directory executes jobs. [API.md](API.md#job) lists the job kin
 
 | Lane | Job kinds                                                                                |
 | ---- | ---------------------------------------------------------------------------------------- |
-| GPU  | `segment`; `review_predict` that runs nnInteractive                                      |
+| GPU  | `segment`; `review_predict` that runs nnInteractive or VoxTell                           |
 | CPU  | Every other kind, including `review_predict` for direct edits or relationship-only Apply |
 
 - GPU jobs never overlap, whichever GPU they use, which keeps TotalSegmentator's shared settings and
@@ -271,8 +273,17 @@ and because only process exit returns all GPU memory.
   a request names another [inference path](#inference-paths). The next worker starts only after
   that exit, so one inference process exists across all GPUs. The job reports
   `Switching the AI worker to <label>`.
+- **VoxTell** loads in the same worker at the first description and stays loaded until a run fails
+  or is cancelled or the worker exits. Its network waits in main memory and moves to the worker's
+  card only for each pass. If the card runs out of memory, the pass runs once more with its sums in
+  main memory.
+- **The text encoder**, for a description outside VoxTell's phrase bank, runs on the CPU only. It
+  loads for each new description and is freed at once. The worker process keeps the vectors it
+  made, even after VoxTell is released.
 
-The model is pinned, and its checkpoint hash is verified on load. Requests never download it.
+The models are pinned. nnInteractive's checkpoint, and every VoxTell and text encoder file, is
+checked against its pinned hash before it loads. Requests never download them, and VoxTell runs
+with Hugging Face's libraries offline.
 
 ### Inference paths
 
@@ -319,11 +330,23 @@ it starts:
 - **Direct** edits (paint, erase, 3D scissors) are deterministic, run on the CPU lane, and replay in
   order from the immutable source mask.
 - **nnInteractive** takes include and exclude prompts on the GPU lane: points in RAS, and boxes,
-  scribbles and lassos on native slices. It can also refine a whole mask.
+  scribbles and lassos on native slices. It can also refine a whole mask, and take a description in
+  words, which VoxTell finds in the whole scan.
 
 Upstream's refinement resets every prompt channel, so the adapter registers the draft's marks again
 after it, and they keep guiding later runs. It can also sample at random, so each Apply step seeds
 NumPy's generator from the draft and the step's place, then restores the generator.
+
+**Descriptions.** Each is an Apply step of its own, and the pending marks before, between or after
+descriptions make one step per run of marks. VoxTell reads the scan's own voxels reordered and
+flipped to RAS, and its mask returns to the native grid with nothing resampled. The mask joins the
+working mask (Include) or leaves it (Exclude), and enters nnInteractive as a new initial mask with
+no forward pass. The earlier marks are then registered again, as after a refinement.
+
+The typed text can hold patient details. It is kept only in the draft's prompts, the job payload,
+the candidate record (`prompts_snapshot` and `provenance.prompts`) and the saved revision's
+`operation.prompts` and `operation.runtime.prompts`. It is never in a URL, job stages, 400 or job
+error messages, logs, file names or exports.
 
 Prompts autosave and never run inference. **Apply** queues one job for all pending marks and
 produces an immutable candidate, `review-<session>-<generation>`. It works on the read-only image,
@@ -735,8 +758,8 @@ only these outbound connections:
   `SCAN3D_DICOM_DESTINATIONS_FILE` is set
 - TotalSegmentator's license check when a key is saved, and its weight download the first time a
   task runs
-- the nnInteractive and nnU-Net model downloads, only when `scripts/download_interactive_model.py`
-  or `scripts/download_segmentation_model.py` runs
+- the nnInteractive, nnU-Net, VoxTell and text encoder model downloads, only when
+  `scripts/download_interactive_model.py` or `scripts/download_segmentation_model.py` runs
 
 DICOM sends are unencrypted unless a destination sets `tls`, and Orthanc and DICOMweb traffic is
 unencrypted on an http URL. DICOMweb credentials need https unless the archive is on this machine,

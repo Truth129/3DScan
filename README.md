@@ -23,8 +23,8 @@ other service.
   TotalSpineSeg for the vertebrae, discs, cord and canal on MRI of the spine, BreastDivider for
   the left and right breast on MRI, and the MAMA-MIA model for breast tumours on DCE MRI. With
   [a second GPU](docs/INSTALL.md#add-a-second-gpu), choose which one each AI job runs on.
-- **Corrections:** nnInteractive prompts, direct mask edits, scissors and recipes, with
-  exact undo.
+- **Corrections:** nnInteractive prompts, a structure found from a description in words with
+  VoxTell, direct mask edits, scissors and recipes, with exact undo.
 - **Library:** one library for everyone signed in, with search, rename, Trash with undo, and
   Delete forever. An administrator adds people with a link.
 - **Viewer:** linked slices and 3D volume rendering.
@@ -85,6 +85,8 @@ distributions and GPUs.
 AI models are separate downloads with their own terms, which you must accept yourself:
 
 - **nnInteractive weights:** CC BY-NC-SA 4.0, noncommercial. The engine code is Apache-2.0.
+- **VoxTell:** the weights are **CC BY-NC-SA 4.0, which is noncommercial**, and the code is
+  Apache-2.0. Its optional text encoder, Qwen3-Embedding-4B, is Apache-2.0.
 - **TotalSegmentator:** the code is Apache-2.0, but some subtasks need a separate license
   and are noncommercial. See the
   [provider's license page](https://backend.totalsegmentator.com/license-academic/).

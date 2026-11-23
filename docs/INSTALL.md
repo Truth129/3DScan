@@ -74,12 +74,13 @@ Library is empty, or run `.venv/bin/scan3d demo`. The demo does not run AI model
 
 ### 5. Add the AI models (optional)
 
-See [AI models](#ai-models). nnInteractive needs the first command, and the optional MRSegmentator
-the second:
+See [AI models](#ai-models). nnInteractive needs the first command, the optional MRSegmentator the
+second, and the optional **Find** in AI assist the third:
 
 ```bash
 .venv/bin/python scripts/download_interactive_model.py
 .venv/bin/python scripts/download_segmentation_model.py mrsegmentator
+.venv/bin/python scripts/download_segmentation_model.py voxtell
 ```
 
 ## Other distributions
@@ -253,6 +254,30 @@ TOTALSEG_HOME_DIR=.runtime/totalsegmentator .venv/bin/totalseg_download_weights 
 **nnInteractive** powers assisted corrections. `scripts/download_interactive_model.py` fetches the
 pinned `nnInteractive_v1.0` model into `.runtime/nninteractive/` and checks its SHA-256.
 
+**VoxTell** is an optional research model for **Find** in AI assist, which draws a structure
+described in words. It downloads and keeps about 1.8 GB, and knows 14,194 phrases:
+
+```bash
+.venv/bin/python scripts/download_segmentation_model.py voxtell
+```
+
+Free text outside those phrases also needs the optional **Qwen3-Embedding-4B** text encoder. It
+downloads and keeps about 8 GB, runs on the CPU, and needs about 8 GiB of memory while it reads a
+new description:
+
+```bash
+.venv/bin/python scripts/download_segmentation_model.py qwen3_embedding_4b
+```
+
+If either download breaks, run the same command again: it keeps the files that already match and
+resumes the broken one. They wait in a hidden `.<model>-<version>.partial` folder in
+`.runtime/segmentation-models/`; move that folder aside to start over.
+
+Both need the `voxtell` and `transformers` packages, which every install but `--torch none`
+includes. After updating 3DScan, run `scripts/bootstrap.sh` again with your `--torch` option to add
+them, and `scripts/add_inference_path.sh` for [a second GPU](#add-a-second-gpu), where a description
+otherwise fails.
+
 **MRSegmentator** is an optional second model for comparison. It needs about 1.2 GB:
 
 ```bash
@@ -336,9 +361,11 @@ The weights go to `.runtime/segmentation-models/`. Every file is checked against
 when it is downloaded and before each run. Requests never download them.
 
 **Check the licenses before you use them.** nnInteractive's
-[pretrained weights](https://huggingface.co/MIC-DKFZ/nnInteractive) are **CC BY-NC-SA 4.0, which is
-noncommercial**, as are some TotalSegmentator subtasks. [Licenses](../README.md#licenses) lists each
-model's terms, which you must accept and follow yourself.
+[pretrained weights](https://huggingface.co/MIC-DKFZ/nnInteractive) and VoxTell's
+[weights](https://huggingface.co/mrokuss/VoxTell) are **CC BY-NC-SA 4.0, which is noncommercial**,
+as are some TotalSegmentator subtasks. The text encoder is Apache-2.0.
+[Licenses](../README.md#licenses) lists each model's terms, which you must accept and follow
+yourself.
 
 ## Run it as a service
 

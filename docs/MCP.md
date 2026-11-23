@@ -59,6 +59,12 @@ only what that account can.
   one slice of the scan's own grid. On an oblique or tilted series only point marks work.
 - A write reads the draft or case as it stands. To stop if someone else has changed it since, pass
   `expected_generation` or `expected_active_revision_id` from the result you acted on.
+- In AI assist, `add_marks` takes a text mark, `kind` `text` with `text` such as `left kidney`, and
+  VoxTell finds that structure in the whole scan. `run_correction` runs it as a step of its own,
+  between the marks added before and after it, and refuses `full_refine` until it has run. `status`
+  shows whether `ai_assist.capabilities.text` is true.
+- Correction results list a text mark without its words, but `api_get` on a draft or revision
+  returns them.
 
 ## Not covered
 
