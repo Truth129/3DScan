@@ -427,6 +427,13 @@ def build_mark(api: Scan3D, case_id: str, revision: dict, mark: dict, mark_id: s
     if not isinstance(include, bool):
         raise ApiError("include must be true or false")
     prompt: dict[str, Any] = {"id": mark_id, "kind": kind, "include": include}
+    if kind == "text":
+        text = mark.get("text")
+        if not isinstance(text, str) or not text.split():
+            raise ApiError('A text mark needs text, a description such as "left kidney"')
+        # The server takes a description with single spaces only, exactly as sent.
+        prompt["text"] = " ".join(text.split())
+        return prompt
     if "native" in mark:
         if kind == "point":
             raise ApiError("A point takes ras or slice, not native")
@@ -466,7 +473,7 @@ def build_mark(api: Scan3D, case_id: str, revision: dict, mark: dict, mark_id: s
             vertices = box
         prompt.update(axis=axis, index=index, vertices=vertices)
     else:
-        raise ApiError("kind must be point, scribble, lasso or bbox")
+        raise ApiError("kind must be point, scribble, lasso, bbox or text")
     if kind == "scribble" and "radius_mm" in mark:
         prompt["radius_mm"] = mark["radius_mm"]
     return prompt
@@ -571,6 +578,8 @@ Masks are authoritative: volumes are voxel counts times voxel volume. Coordinate
 (+R right, +A anterior, +S superior).
 To look, use view_slice_image. To correct a mask: start_correction, add_marks, run_correction, view the candidate
 with view_slice_image(revision_id=candidate.revision_id, compare=true), then save_correction or discard_correction.
+In AI assist a text mark (kind "text", text "left kidney") finds a described structure in the whole scan, as a
+step of its own; other marks then refine the result.
 Drafts and cases can be shared with people in the app: pass expected_generation, or expected_active_revision_id,
 from the result you acted on, so a write stops if someone else has changed them since.
 Model runs queue on one GPU lane; long jobs return while running, so call wait_for_job."""
@@ -845,6 +854,10 @@ class Tools:
         - scribble, lasso or bbox: {"slice": {"plane", "position_mm", "points": [[x, y], ...]}}; a bbox takes two
           opposite corners. A scribble may set radius_mm (default 3). A direct draft takes scribbles only: include
           true paints, false erases. Drawings must lie on one slice of the scan's own grid.
+        - text (AI assist): {"text": "left kidney"}. VoxTell finds the described structure in the whole scan; include
+          true adds it to the mask, false removes it. run_correction runs it as a step of its own, after the marks
+          added before it; full_refine waits until it has run. status shows whether ai_assist.capabilities.text is
+          available.
         - Advanced: a drawing may give {"native": {"axis", "index", "vertices"}} in source voxels, as docs/API.md Prompts.
         """
         session = self.api.session(case_id, session_id)

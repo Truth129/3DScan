@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from test_coronary import RUN, rig
+from test_voxtell_review import described
 
 from scan3d.api import create_app
 from scan3d.config import Settings
@@ -73,6 +74,18 @@ def test_drawings_keep_the_view_plane_or_are_refused():
     tilted = {"affine_ras": np.block([[rotation * 3, np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]).tolist(), "shape": [80, 80, 112]}
     with pytest.raises(ApiError, match="one slice"):
         native_drawing(tilted, [[20, 5, 55], [40, 5, 55]], "axial")
+
+
+def test_a_text_mark_is_a_description_with_single_spaces(tools, described):
+    case = tools.create_demo_case()
+    liver = next(s for s in tools.get_revision(case["id"])["structures"] if s["name"] == "Liver")
+    draft = tools.start_correction(case["id"], liver["id"])
+    with pytest.raises(ApiError, match="needs text"):
+        tools.add_marks(case["id"], draft["id"], [{"kind": "text", "text": " "}])
+    draft = tools.add_marks(case["id"], draft["id"], [{"kind": "text", "text": " left   kidney ", "include": False}])
+    # Listed without the words, which a person may have typed with patient details.
+    assert draft["marks"] == [{"id": "mcp-1", "kind": "text", "include": False}] and draft["pending_count"] == 1
+    assert tools.api.session(case["id"], draft["id"])["prompts"][0]["text"] == "left kidney"
 
 
 def test_coronary_analysis_runs_lists_and_reads_one_branch_in_full(rig):

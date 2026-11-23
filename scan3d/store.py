@@ -780,6 +780,10 @@ class Store:
             chosen = None
             if kind == "review_predict":
                 applied = review["batches"][-1]["end"] if review["batches"] else 0
+                # A description replaces the working mask's prompt state, so it is an Apply step of its own.
+                described = any(prompt.get("kind") == "text" for prompt in review["prompts"][applied:])
+                if described and full_refine:
+                    raise ValueError("Run the description first, then refine the whole mask.")
                 # Marks with no result, as after an undo onto a step that has none stored (schema-1
                 # drafts), repeat their applied steps, in either method. Nothing need be pending.
                 rebuild = bool(review["prompts"]) and not review.get("candidate")
@@ -834,17 +838,7 @@ class Store:
                     payload["batches"] = (
                         review["batches"]
                         if (rebuild or step_replay) and len(review["prompts"]) <= applied and not full_refine
-                        else [
-                            *review["batches"],
-                            dict(
-                                end=len(review["prompts"]),
-                                autozoom=review["options"]["autozoom"],
-                                full_refine=full_refine,
-                                # Only on a step whose new marks share one polarity, the one kind the runtime
-                                # guards, so each replay guards exactly the steps that were guarded.
-                                **({"polarity_guard": True} if polarity_guard and len({p["include"] for p in review["prompts"][applied:]}) == 1 else {}),
-                            ),
-                        ]
+                        else [*review["batches"], *_apply_steps(review["prompts"], applied, review["options"]["autozoom"], full_refine, polarity_guard)]
                     )
             payload["session_id"] = session_id
             if kind == "review_accept":
@@ -1030,6 +1024,26 @@ def grant_owner(con, case_id):
             "SELECT ?,?,'owner',?,? WHERE NOT EXISTS(SELECT 1 FROM case_access WHERE case_id=?)",
             (case_id, owner, actor, now(), case_id),
         )
+
+
+def _apply_steps(prompts, applied, autozoom, full_refine, polarity_guard):
+    """The Apply steps that run the prompts after `applied`: one, unless a description is among them.
+
+    A description is a step of its own, and each run of marks between descriptions is one step, in
+    order. An options change or Remove mark can leave marks pending around a description, and this
+    lets such a draft run again. A whole-mask refine is refused with a description, so it is always
+    the one step.
+    """
+    ends = [end for end in range(applied + 1, len(prompts)) if "text" in (prompts[end - 1].get("kind"), prompts[end].get("kind"))]
+    steps = []
+    for start, end in zip((applied, *ends), (*ends, len(prompts))):
+        marks = prompts[start:end]
+        # Only on a step whose new marks share one polarity, the one kind the runtime guards, so each
+        # replay guards exactly the steps that were guarded. Never on a description, whose step the
+        # runtime refuses to guard.
+        guard = polarity_guard and len({mark["include"] for mark in marks}) == 1 and marks[0].get("kind") != "text"
+        steps.append(dict(end=end, autozoom=autozoom, full_refine=full_refine, **({"polarity_guard": True} if guard else {})))
+    return steps
 
 
 # Who added a case: its owner row, which `grant_owner` writes once and nothing moves.

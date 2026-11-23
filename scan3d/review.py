@@ -17,7 +17,7 @@ import shutil
 import numpy as np
 
 from .fileio import atomic_json, code_fingerprint, hash_file as _digest
-from . import __version__, imaging, inference_paths
+from . import __version__, imaging, inference_paths, voxtell
 from .errors import NotFound
 from .identity import actor_id
 from .interactive_prompts import mark_name, materialize_prompt, normalize_options, normalize_prompts
@@ -129,9 +129,11 @@ def _changed_structure(structure, change):
 
 
 def _mark_voxels(prompts, affine, shape):
-    """Native voxels of every mark, as the engine's own rasterizer gave them."""
+    """Native voxels of every mark, as the engine's own rasterizer gave them; a description has none."""
     voxels = [np.zeros((0, 3), dtype=np.int64)]
     for prompt in prompts:
+        if prompt["kind"] == "text":
+            continue
         mark = materialize_prompt(prompt, affine, shape)
         if mark["kind"] == "point":
             voxels.append(np.asarray([mark["voxel"]], dtype=np.int64))
@@ -467,6 +469,10 @@ class ReviewManager:
         if review.get("method") != "direct" and any(prompt["kind"] == "scissors" for prompt in normalized):
             raise ValueError("3D scissors are only available in direct editing")
         for number, prompt in enumerate(normalized, 1):
+            # A new description VoxTell cannot run here is refused now, not at a job. One already in
+            # the draft is kept, so a draft still opens after VoxTell is removed.
+            if prompt["kind"] == "text" and prompt not in review["prompts"]:
+                voxtell.check(prompt["text"])
             # A run rasterizes every pending mark, so one that selects no voxel centre would fail
             # each Run AI or Apply, good marks with it, and a reloaded draft has no Undo. A mark
             # already in the draft is left alone: an older build's still saves, and the run names it.
@@ -826,7 +832,14 @@ class ReviewManager:
         voxel_volume_ml = abs(float(np.linalg.det(affine[:3, :3]))) / 1000
         summary = _summary(before_count, after_count, added, removed, voxel_volume_ml)
         # A direct edit changes only what was drawn or cut; the model can change anything it re-predicts.
-        far = None if job["payload"].get("method") == "direct" or not removed else _far_removal_share(before, after, affine, job["payload"]["prompts"])
+        # An Exclude description has no place in the scan, so its removals would all read as far from
+        # the marks. An Include one only adds, so the check still holds for what the marks' steps removed.
+        described = any(prompt["kind"] == "text" and not prompt["include"] for prompt in job["payload"]["prompts"])
+        far = (
+            None
+            if job["payload"].get("method") == "direct" or not removed or described
+            else _far_removal_share(before, after, affine, job["payload"]["prompts"])
+        )
         del before, before_flat, after_flat, a, b
         overlap = self._overlaps(job, base, selected, after, image, affine, directory, target, summary)
         if far is not None and far >= _FAR_REMOVAL_SHARE:
@@ -845,6 +858,10 @@ class ReviewManager:
                 f"Repeating the earlier steps moved {moved:,} voxels ({moved * voxel_volume_ml:.2f} mL) of the result you saw "
                 f"after Apply step {check['batches']}; recheck the whole structure before saving",
             )
+        # Only steps this run made; a relationship-only Apply repeats none. Not found is a valid answer.
+        steps = [] if provenance.get("reused_prediction") else provenance.get("batch_statistics") or []
+        if any(step.get("kind") == "text" and step.get("found_voxels") == 0 for step in steps):
+            overlap["warnings"].insert(0, "VoxTell found nothing for this description.")
         # For AI candidates too, so Candidate in 3D shows what Save keeps, including a loss far from the marks.
         preview = self._surface_preview(job, review, base, selected, overlap["affected_structures"], after, image, affine)
         del after

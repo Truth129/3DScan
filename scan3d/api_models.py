@@ -266,6 +266,28 @@ class InteractiveScissors(Input):
     ]
 
 
+class InteractiveText(Input):
+    """A description of a structure for VoxTell to find in the whole scan.
+
+    Its length and spacing are checked in `interactive_prompts`, as a 400 that says what is wrong
+    without repeating the text, which can hold patient details.
+    """
+
+    id: str = Field(min_length=1, max_length=80)
+    kind: Literal["text"]
+    include: bool
+    text: str
+
+
+class InteractiveTextQuery(Input):
+    """A typed fragment to suggest phrases for. In a body, as a URL can reach a proxy's access log.
+
+    Its length is checked in the route, as a 400 that does not repeat the text.
+    """
+
+    q: str
+
+
 class InteractiveOptions(Input):
     autozoom: bool = True
     start_empty: bool = False
@@ -295,7 +317,7 @@ class InteractiveNewStructure(Input):
 
 class InteractiveUpdate(Input):
     expected_generation: int = Field(ge=0)
-    prompts: list[InteractivePrompt | InteractiveBox | InteractiveScribble | InteractiveLasso | InteractiveScissors] = Field(max_length=128)
+    prompts: list[InteractivePrompt | InteractiveBox | InteractiveScribble | InteractiveLasso | InteractiveScissors | InteractiveText] = Field(max_length=128)
     options: InteractiveOptions | None = None
     relationship: InteractiveRelationship | None = None
 

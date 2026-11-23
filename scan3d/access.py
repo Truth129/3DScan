@@ -63,6 +63,7 @@ RULES = {
     ("GET", "/api/segmentation-options"): Rule("signed_in"),
     ("GET", "/api/imaging-capabilities"): Rule("signed_in"),
     ("GET", "/api/interactive/status"): Rule("signed_in"),
+    ("POST", "/api/interactive/text-suggestions"): Rule("signed_in"),
     ("GET", "/api/orthanc/status"): Rule("archive"),
     ("GET", _LICENSE): Rule("signed_in"),
     ("POST", "/api/cases/import-local"): Rule("admin", "case.import"),

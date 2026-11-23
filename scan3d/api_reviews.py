@@ -1,6 +1,14 @@
 """Interactive correction sessions: prompts, predictions and acceptance."""
 
-from .api_models import InteractiveCreate, InteractiveDiscard, InteractiveGeneration, InteractiveNewStructure, InteractivePredict, InteractiveUpdate
+from .api_models import (
+    InteractiveCreate,
+    InteractiveDiscard,
+    InteractiveGeneration,
+    InteractiveNewStructure,
+    InteractivePredict,
+    InteractiveTextQuery,
+    InteractiveUpdate,
+)
 from .store import public_job
 
 
@@ -19,11 +27,30 @@ def add_routes(app, service):
 
     @app.get("/api/interactive/status")
     def interactive_status():
+        from . import voxtell
         from .inference_paths import rows
         from .interactive import status
 
-        capabilities = {"point": True, "bbox2d": True, "bbox3d": False, "scribble": True, "lasso": True, "initial_label": True}
-        return {**status(), "capabilities": capabilities, "inference_paths": rows()}
+        text = voxtell.status()
+        capabilities = {
+            "point": True,
+            "bbox2d": True,
+            "bbox3d": False,
+            "scribble": True,
+            "lasso": True,
+            "initial_label": True,
+            "text": text["available"],
+        }
+        return {**status(), "capabilities": capabilities, "text": text, "inference_paths": rows()}
+
+    @app.post("/api/interactive/text-suggestions")
+    def interactive_text_suggestions(body: InteractiveTextQuery):
+        from . import voxtell
+
+        # Checked here rather than by the schema, whose refusal would repeat the typed text.
+        if len(body.q) > 200:
+            raise ValueError("A description has at most 200 characters")
+        return {"suggestions": voxtell.suggest(body.q) if voxtell.status()["available"] else []}
 
     @app.get("/api/cases/{case_id}/reviews")
     def interactive_reviews(case_id: str):

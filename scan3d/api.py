@@ -6,6 +6,7 @@ import sqlite3
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -125,6 +126,15 @@ def _is_purge_path(request):
     return _PURGE.fullmatch(request.scope["path"].removesuffix("\n")) is not None
 
 
+# A draft and the suggestions route, whose bodies can hold a typed description.
+_TYPED = re.compile(r"/api/cases/[^/]+/reviews/[^/]+|/api/interactive/text-suggestions")
+
+
+def _is_typed_path(request):
+    # As for sign-in: scope["path"], and a final newline reaches the same handler.
+    return _TYPED.fullmatch(request.scope["path"].removesuffix("\n")) is not None
+
+
 def create_app(settings: Settings | None = None):
     service = Service(settings)
     # Checked here rather than with the other settings, so a backup never stops for a missing token.
@@ -166,6 +176,11 @@ def create_app(settings: Settings | None = None):
             return JSONResponse(status_code=422, content={"detail": "Invalid set-password request."}, headers={"Cache-Control": "no-store"})
         if _is_purge_path(request):
             return JSONResponse(status_code=422, content={"detail": "Invalid delete request."}, headers={"Cache-Control": "no-store"})
+        if _is_typed_path(request):
+            # A typed description can hold patient details. Each prompt kind's error, or a malformed
+            # suggestions query's, would list it as the input.
+            errors = [{key: value for key, value in error.items() if key not in {"input", "ctx"}} for error in exc.errors()]
+            return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
         return await request_validation_exception_handler(request, exc)
 
     # Only explicit NotFound means 404; any other KeyError is a defect (500).
