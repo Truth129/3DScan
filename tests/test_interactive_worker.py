@@ -191,7 +191,7 @@ import builtins, os, sys
 from pathlib import Path
 original = builtins.__import__
 def guarded(name, *args, **kwargs):
-    if name.partition(".")[0] in ("torch", "nnInteractive"):
+    if name.partition(".")[0] in ("torch", "nnInteractive", "voxtell", "transformers"):
         raise AssertionError("The API process imported " + name)
     return original(name, *args, **kwargs)
 builtins.__import__ = guarded
@@ -218,7 +218,7 @@ result = service._interactive().predict(directory / "ct.nii.gz", directory / "ma
     directory / "out.nii.gz", lambda message: None, lambda: False, "warm")
 service._release_interactive()
 assert result["pid"] != os.getpid() and service.interactive_runtime is None
-assert not {"torch", "nnInteractive"} & set(sys.modules)
+assert not {"torch", "nnInteractive", "voxtell", "transformers"} & set(sys.modules)
 print("parent stayed torch-free")
 """
     completed = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=60)
@@ -522,7 +522,7 @@ import builtins, json, os, sys
 from pathlib import Path
 original = builtins.__import__
 def guarded(name, *args, **kwargs):
-    if name.partition(".")[0] in ("torch", "nnInteractive"):
+    if name.partition(".")[0] in ("torch", "nnInteractive", "voxtell", "transformers"):
         raise AssertionError("The API process imported " + name)
     return original(name, *args, **kwargs)
 builtins.__import__ = guarded
@@ -544,7 +544,7 @@ job = service.store.get("jobs", job["id"])
 assert job["status"] == "completed", job
 print(service.interactive_runtime._child.process.args[0])
 service._release_interactive()
-assert not {"torch", "nnInteractive"} & set(sys.modules)
+assert not {"torch", "nnInteractive", "voxtell", "transformers"} & set(sys.modules)
 print("parent stayed torch-free")
 """
     parent_path = os.pathsep.join(filter(None, (str(ROOT), os.environ.get("PYTHONPATH"))))

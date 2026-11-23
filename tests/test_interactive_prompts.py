@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from scan3d.interactive_prompts import materialize_prompt, normalize_options, normalize_prompts
+from scan3d.interactive_prompts import mark_name, materialize_prompt, normalize_options, normalize_prompts
 
 
 def normalized(prompt, affine=None, shape=(30, 32, 34)):
@@ -72,3 +72,17 @@ def test_vertex_budgets_options_and_no_finite_coordinate_escape():
     assert normalize_options({"autozoom": False}) == {"autozoom": False, "start_empty": False}
     with pytest.raises(ValueError):
         normalize_options({"autozoom": 1})
+
+
+def test_a_description_is_kept_as_sent_has_no_place_and_a_refusal_never_repeats_it():
+    prompt = normalized(dict(id="text-1", kind="text", include=False, text="Left kidney"))
+    assert prompt == {"id": "text-1", "kind": "text", "include": False, "text": "Left kidney"}
+    assert mark_name(prompt, 3) == "Description 3"
+    with pytest.raises(ValueError, match="no place"):
+        materialize_prompt(prompt, np.eye(4), (30, 32, 34))
+    for text in ("", "Smith" + "s" * 196, "Smith  kidney", " Smith kidney", "Smith\tkidney", "Smith\nkidney", "Smith\u00a0kidney", 7, None):
+        with pytest.raises(ValueError) as refused:
+            normalized({**prompt, "text": text})
+        assert "Smith" not in str(refused.value)
+    with pytest.raises(ValueError, match="Unknown"):
+        normalized({**prompt, "axis": 0})

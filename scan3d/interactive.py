@@ -50,6 +50,10 @@ RESULT_IDENTITY = (
     "wrapper_sha256",
     "batch_adapter_sha256",
     "prompt_rasterizer_sha256",
+    # Only a history with a description has these, and the encoder's only when one of them needed
+    # it, as its run recorded, so a draft without either compares as before.
+    "voxtell_sha256",
+    "text_encoder_sha256",
 )
 
 
@@ -173,7 +177,7 @@ def _prompts(prompts: list[dict], affine: np.ndarray, shape: tuple) -> list[dict
     return [{**item, "voxel": _voxel(affine, shape, item["ras"]).tolist()} if item["kind"] == "point" else item for item in normalized]
 
 
-def _batches(records, count):
+def _batches(records, count, prompts=()):
     if not isinstance(records, list) or len(records) > 256:
         raise ValueError("Correction apply history must contain at most 256 batches")
     result, previous = [], 0
@@ -194,6 +198,9 @@ def _batches(records, count):
             or (guard and legacy)
         ):
             raise ValueError("Invalid correction apply boundary")
+        # A description replaces the working mask's prompt state, so it is a step of its own.
+        if any(prompt["kind"] == "text" for prompt in prompts[previous:end]) and (end != previous + 1 or full or legacy or guard):
+            raise ValueError("A description runs as an Apply step of its own, with no other mark, guard or whole-mask refinement")
         # Only a guarded step names its guard, so every earlier record reads as it always has.
         result.append({"end": end, "autozoom": autozoom, "full_refine": full, "legacy": legacy, **({"polarity_guard": True} if guard else {})})
         previous = end
@@ -232,11 +239,54 @@ def _step_seed(session_key: str, index: int) -> int:
 
 
 def _marks(prompts, affine, shape, start=0):
-    """The engine's form of these normalized marks, numbered by their place in the draft."""
+    """The engine's form of these normalized marks, numbered by their place in the draft.
+
+    Descriptions are not marks: they have no place in the scan, and their result is the mask.
+    """
     from .interactive_prompts import mark_name, materialize_prompt
 
     # A draft saved before such marks were refused can hold one; name it.
-    return [materialize_prompt(prompt, affine, shape, mark_name(prompt, start + number)) for number, prompt in enumerate(prompts, 1)]
+    return [
+        materialize_prompt(prompt, affine, shape, mark_name(prompt, start + number)) for number, prompt in enumerate(prompts, 1) if prompt["kind"] != "text"
+    ]
+
+
+def _text_identity(prompts, encoder: bool) -> dict:
+    """The VoxTell identity keys of a history, none when it has no description.
+
+    `encoder` is whether a description in it needed the text encoder, as its run recorded it, never
+    what is installed now, so a stored step restores with VoxTell's files moved aside.
+    """
+    if not any(prompt["kind"] == "text" for prompt in prompts):
+        return {}
+    from . import voxtell_engine
+
+    return voxtell_engine.identity(encoder)
+
+
+def _described(target, found, include):
+    """The working mask with VoxTell's mask added (Include) or taken away (Exclude), in bounded slabs.
+
+    Returns a copy, never the target itself, which upstream clears when it takes a new initial mask,
+    with how many voxels changed and their box.
+    """
+    combined = target.copy()
+    changed, low, high = 0, None, None
+    for offset in range(0, target.shape[0], 16):
+        view, mask = combined[offset : offset + 16], found[offset : offset + 16]
+        view[mask] = 1 if include else 0
+        difference = view != target[offset : offset + 16]
+        count = int(np.count_nonzero(difference))
+        if not count:
+            continue
+        changed += count
+        extent = [np.flatnonzero(difference.any(axis=tuple(a for a in range(3) if a != axis))) for axis in range(3)]
+        lows = np.array([offset + extent[0][0], extent[1][0], extent[2][0]])
+        highs = np.array([offset + extent[0][-1], extent[1][-1], extent[2][-1]]) + 1
+        low = lows if low is None else np.minimum(low, lows)
+        high = highs if high is None else np.maximum(high, highs)
+    box = [[int(a), int(b)] for a, b in zip(low, high)] if changed else None
+    return combined, changed, box
 
 
 def _summary(before: np.ndarray, after: np.ndarray, affine: np.ndarray) -> dict:
@@ -277,6 +327,10 @@ class InteractiveRuntime:
         self._applied = []
         self._applied_batches = []
         self._owner_thread = None
+        # VoxTell loads at the first description and is dropped with the session.
+        self._voxtell = None
+        # Whether a description in `_applied` needed the text encoder.
+        self._used_encoder = False
 
     @staticmethod
     def _cancel(cancelled):
@@ -400,7 +454,7 @@ class InteractiveRuntime:
                 raise ValueError("Invalid correction options")
             # Standalone callers retain the original point-wise API. Application
             # jobs always supply their persisted Apply boundaries explicitly.
-            history = _batches(batches, len(normalized)) if batches is not None else None
+            history = _batches(batches, len(normalized), normalized) if batches is not None else None
             stored = _stored(stored, history)
             model_started = time.monotonic()
             self._load_model(progress)
@@ -439,7 +493,7 @@ class InteractiveRuntime:
                 self._session.set_target_buffer(self._target)
                 initial = np.zeros_like(baseline) if settings["start_empty"] else baseline
                 if stored is not None:
-                    use, refused = self._stored_use(stored, history)
+                    use, refused = self._stored_use(stored, history, normalized)
                     if use == "restore":
                         initial, _, _ = _binary(stored["mask_path"], image, affine)
                         restored = stored
@@ -453,16 +507,17 @@ class InteractiveRuntime:
                     not np.array_equal(self._target[offset : offset + 16], initial[offset : offset + 16]) for offset in range(0, baseline.shape[0], 16)
                 ):
                     raise RuntimeError("nnInteractive changed the saved mask during initialization")
-                self._state_key, self._applied, self._applied_batches = state_key, [], []
+                self._state_key, self._applied, self._applied_batches, self._used_encoder = state_key, [], [], False
                 if restored is not None:
                     from .interactive_batch import keep_marks
 
                     count = restored["batches"]
                     end = history[count - 1]["end"]
                     progress(f"Continuing from the stored result of Apply step {count}")
-                    # Every applied mark, because Refine whole mask keeps them too.
+                    # Every applied mark, because Refine whole mask and a description keep them too.
                     keep_marks(self._session, _marks(normalized[:end], affine, image.shape), cancelled)
                     self._applied, self._applied_batches = normalized[:end], history[:count]
+                    self._used_encoder = bool(restored["engine"].get("text_encoder_sha256"))
             prepare_seconds = time.monotonic() - prepare_started
             # Marks this request did not run again: warm, restored, or none on a replay.
             started_from = len(self._applied)
@@ -497,6 +552,12 @@ class InteractiveRuntime:
                             changed_bbox = self._session.add_point_interaction(prompt["voxel"], include_interaction=prompt["include"], run_prediction=True)
                             self._cancel(cancelled)
                             applied_now += 1
+                    elif pending and pending[0]["kind"] == "text":
+                        stats, box = self._describe(pending[0], _marks(normalized[:start], affine, image.shape), image, affine, progress, cancelled)
+                        self._used_encoder = self._used_encoder or stats["embedding"] == "encoder"
+                        batch_statistics.append(stats)
+                        changed_bbox = box or changed_bbox
+                        applied_now += 1
                     elif pending:
                         marks = _marks(pending, affine, image.shape, start)
                         # Include only adds: a step whose marks share one polarity keeps to it. A mixed step is unguarded.
@@ -549,7 +610,12 @@ class InteractiveRuntime:
                 "last_changed_bbox_ijk": changed_bbox,
                 "source_ct_sha256": _sha256(ct_identity),
                 "input_mask_sha256": _sha256(mask_identity),
+                **_text_identity(normalized, self._used_encoder),
             }
+            if any(prompt["kind"] == "text" for prompt in normalized):
+                from . import voxtell_engine
+
+                provenance["voxtell"] = voxtell_engine.provenance(self._used_encoder)
             self._cancel(cancelled)
             artifact_started = time.monotonic()
             _save_mask(self._target, image, output_path)
@@ -568,7 +634,7 @@ class InteractiveRuntime:
         finally:
             np.random.set_state(generator)  # noqa: NPY002
 
-    def _stored_use(self, stored, history):
+    def _stored_use(self, stored, history, normalized):
         """Whether a stored result can rebuild this session ("restore") or only check a replay ("compare"), and why not restore."""
         path = stored["mask_path"]
         if not path.is_file() or _sha256(_identity(path)) != stored["mask_sha256"]:
@@ -579,10 +645,36 @@ class InteractiveRuntime:
             **self._model_provenance,
             "batch_adapter_sha256": _sha256(_identity(Path(__file__).with_name("interactive_batch.py"))),
             "prompt_rasterizer_sha256": _sha256(_identity(Path(__file__).with_name("interactive_prompts.py"))),
+            # The stored result's own steps, and the encoder as its run recorded it, by its pinned hashes.
+            **_text_identity(normalized[: history[stored["batches"] - 1]["end"]], bool(stored["engine"].get("text_encoder_sha256"))),
         }
         if any(current.get(key) != stored["engine"].get(key) for key in RESULT_IDENTITY):
             return "compare", "Another model, card, build or adapter version made the stored result"
         return "restore", None
+
+    def _describe(self, prompt, marks, image, affine, progress, cancelled):
+        """Apply one description: VoxTell's mask joins (Include) or leaves (Exclude) the working mask.
+
+        The result enters nnInteractive as a new initial mask, as a restore does, with no forward
+        pass. That reset drops every prompt channel, so `marks`, every mark applied before it, are
+        registered again in order, as Refine whole mask does; later steps refine from there, and a
+        restore after this step rebuilds the same state.
+        """
+        from . import voxtell_engine
+        from .interactive_batch import keep_marks
+
+        if self._voxtell is None:
+            self._voxtell = voxtell_engine.VoxTell()
+        found, stats = self._voxtell.find(image, affine, prompt["text"], prompt["include"], progress, cancelled, self._device)
+        self._cancel(cancelled)
+        if found.shape != self._target.shape or found.dtype != bool:
+            raise RuntimeError("VoxTell returned a mask off the reference CT grid")
+        combined, changed, box = _described(self._target, found, prompt["include"])
+        self._session.add_initial_seg_interaction(combined, run_prediction=False)
+        if any(not np.array_equal(self._target[offset : offset + 16], combined[offset : offset + 16]) for offset in range(0, combined.shape[0], 16)):
+            raise RuntimeError("nnInteractive changed the described mask when it took it")
+        keep_marks(self._session, marks, cancelled)
+        return {**stats, "changed_voxels": changed}, box
 
     def _changed_since(self, stored, image, affine):
         """Voxels of the target that differ from a stored result, in bounded slabs; None if it is gone."""
@@ -595,13 +687,14 @@ class InteractiveRuntime:
 
     def release(self):
         """Free warm CT/model state before TotalSegmentator needs the GPU."""
-        session, device = self._session, self._device
-        self._session = None
+        session, device, voxtell = self._session, self._device, self._voxtell
+        self._session = self._voxtell = None
         self._model_identity = self._model_provenance = self._device = None
         self._ct_identity = self._state_key = None
         self._image = self._affine = self._baseline = self._target = None
         self._applied = []
         self._applied_batches = []
+        self._used_encoder = False
         self._owner_thread = None
         if session is not None:
             # A vendor session may fail before creating its optional executor.
@@ -610,6 +703,9 @@ class InteractiveRuntime:
             if executor is not None:
                 executor.shutdown(wait=True, cancel_futures=True)
             del session
+            gc.collect()
+        if voxtell is not None:
+            del voxtell
             gc.collect()
         torch = sys.modules.get("torch")
         if device is not None and "gpu_index" in device and torch is not None:

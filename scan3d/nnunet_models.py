@@ -52,6 +52,8 @@ class NnunetModel:
     # "nnunet" runs nnU-Net's predictor; "cas_net" runs ImageCAS-X's CAS-Net (scan3d/cas_net.py),
     # one network whose checkpoint is the only file and whose tile_step_size is its tile overlap.
     # "sc_crop" is a helper another model crops to (scan3d/sc_crop.py), never a task of its own.
+    # "voxtell" finds a described structure in AI assist (scan3d/voxtell_engine.py), and "text_encoder"
+    # is its optional encoder for descriptions outside its phrase bank; neither is a Segment task.
     engine: str = "nnunet"
     # Several zips under url, by name, each with its SHA-256; each pinned file comes from the first zip holding it.
     archives: dict[str, str] = field(default_factory=dict)
@@ -522,6 +524,54 @@ MODELS = {
                 "dataset.json": "f3c5a51e14da2f8c4dc169c5471f4bbe287fc3c53b75696faf57f3852bdb6edc",
                 "plans.json": "42f771a42e3171bd97509336e3db61b787dd3271d98ef33fcbca3590d0e862fa",
                 "fold_0/checkpoint_best.pth": "35fe49c6a8f6b700c9cbb2110985f4ecccc74b74fca630c9c37e5c653578f84c",
+            },
+        ),
+        NnunetModel(
+            id="voxtell",
+            name="VoxTell",
+            version="hf-4e3afba",
+            label="Described structures (VoxTell)",
+            description="Finds a structure described in words in the whole scan, for AI assist. Its 14,194-phrase bank needs no text encoder.",
+            license="Weights CC BY-NC-SA 4.0 (Hugging Face mrokuss/VoxTell); code Apache-2.0",
+            modalities=(),
+            labels=(),
+            folds=(0,),
+            tile_step_size=0.5,
+            url="https://huggingface.co/mrokuss/VoxTell/resolve/4e3afbac2a8e30b13c5d6e3a76002bff5571bf32/",
+            archive_sha256="",
+            # VoxTell's reader turns every image to RAS without resampling.
+            axes="RAS",
+            engine="voxtell",
+            files={
+                "voxtell_v1.1/plans.json": "d94ce4eeb9ef067eb10a92aad1b7342e568c44cc23f261013632db3c13b2c4fc",
+                "voxtell_v1.1/fold_0/checkpoint_final.pth": "f45e61c34c56af7b71711a6de54e8414dbc4cb52441003894f3370ed68d8feaa",
+                "embeddings/voxtell_v1.1/labels.json": "62ec29f33bf4a4b32ff565eebb1ec165edc7e2fa1234114bff4e34c32ea5acd8",
+                "embeddings/voxtell_v1.1/text_embeddings.npz": "65bdee9bcd4eb58d909d7b38701bf1c65e1dc6e4af6733ae00e152b21997c25a",
+            },
+        ),
+        NnunetModel(
+            id="qwen3_embedding_4b",
+            name="Qwen3-Embedding-4B",
+            version="hf-5cf2132",
+            label="Text encoder (Qwen3-Embedding-4B)",
+            description="Optional: lets VoxTell read descriptions outside its phrase bank. About 8 GB; runs on the CPU.",
+            license="Apache-2.0",
+            modalities=(),
+            labels=(),
+            folds=(),
+            tile_step_size=0.0,
+            url="https://huggingface.co/Qwen/Qwen3-Embedding-4B/resolve/5cf2132abc99cad020ac570b19d031efec650f2b/",
+            archive_sha256="",
+            engine="text_encoder",
+            files={
+                "config.json": "78d2861cbbfd80eee05839200c5a3b7ed64c789f6c1cab4fbb84cc4eae33eaf5",
+                "tokenizer.json": "83cdf8c3a34f68862319cb1810ee7b1e2c0a44e0864ae930194ddb76bb7feb8d",
+                "tokenizer_config.json": "2f58f4bbd7bbce15d683f525954ef3a92cd82f5e06415a9c513859bf8ab72436",
+                "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+                "merges.txt": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+                "model.safetensors.index.json": "9d130c7f24fa1f9a2a7e19fad42c7d6d2d6fea31b180bdf3e8aac1924c26c39a",
+                "model-00001-of-00002.safetensors": "e70bfe3c970523fb7ef4eddffed2254ce3f1e7150c3de2af4342de129dd756f8",
+                "model-00002-of-00002.safetensors": "ed1b87c8e9eb7e535a1a155e4fd00d9f4dba80e58a6db48a4c9f82cede7079c1",
             },
         ),
     )

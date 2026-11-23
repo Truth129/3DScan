@@ -15,10 +15,16 @@ from .imaging import _voxel
 
 DEFAULT_OPTIONS = {"autozoom": True, "start_empty": False}
 _TOOLS = {"point": "Point", "bbox": "Box", "lasso": "Lasso", "scribble": "Hint brush", "scissors": "Scissors"}
+# Fields besides id, kind and include; drawings have an axis, index and vertices.
+_FIELDS = {"point": {"ras"}, "scissors": {"operation", "shape", "vertices", "ras_to_clip"}, "text": {"text"}}
+# A typed description of a structure, which VoxTell finds in the whole scan.
+_TEXT_LENGTH = 200
 
 
 def mark_name(prompt, number, direct=False):
     """A mark as the review panel names its tool, so a refusal says which one to redraw."""
+    if prompt["kind"] == "text":
+        return f"Description {number}"
     if direct and prompt["kind"] == "scribble":
         return f"{'Paint' if prompt['include'] else 'Erase'} stroke {number}"
     return f"{_TOOLS[prompt['kind']]} mark {number}"
@@ -43,12 +49,10 @@ def normalize_prompts(prompts, affine, shape):
             raise ValueError("Every interaction must be a prompt record")
         kind = item.get("kind", "point")
         common = {"id", "kind", "include"}
-        allowed = common | (
-            {"ras"} if kind == "point" else {"operation", "shape", "vertices", "ras_to_clip"} if kind == "scissors" else {"axis", "index", "vertices"}
-        )
+        allowed = common | _FIELDS.get(kind, {"axis", "index", "vertices"})
         if kind == "scribble":
             allowed.add("radius_mm")
-        if kind not in {"point", "bbox", "scribble", "lasso", "scissors"} or set(item) - allowed:
+        if kind not in {"point", "bbox", "scribble", "lasso", "scissors", "text"} or set(item) - allowed:
             raise ValueError("Unknown interaction type or prompt fields")
         identity = item.get("id")
         if not isinstance(identity, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", identity) or identity in seen:
@@ -61,6 +65,13 @@ def normalize_prompts(prompts, affine, shape):
 
             record.update(normalize_scissors(item))
             vertex_count += len(record["vertices"])
+        elif kind == "text":
+            text = item.get("text")
+            # Kept exactly as sent, because the client compares prompts exactly. A refusal never
+            # repeats the text, which can hold patient details.
+            if not isinstance(text, str) or not 1 <= len(text) <= _TEXT_LENGTH or not text.isprintable() or text != " ".join(text.split()):
+                raise ValueError(f"A description must be 1 to {_TEXT_LENGTH} printable characters, with single spaces between words")
+            record["text"] = text
         elif kind == "point":
             try:
                 ras = np.asarray(item.get("ras"), dtype=float)
@@ -118,6 +129,8 @@ def materialize_prompt(prompt, affine, shape, name="The drawing"):
     kind = prompt.get("kind", "point")
     if kind == "scissors":
         raise ValueError("3D scissors are deterministic direct edits, not AI prompts")
+    if kind == "text":
+        raise ValueError("A description has no place in the scan to mark")
     result = dict(id=prompt["id"], kind=kind, include=prompt["include"])
     if kind == "point":
         voxel = _voxel(np.asarray(affine), shape, prompt["ras"])

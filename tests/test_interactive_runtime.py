@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import sys
 
-from scan3d import imaging, interactive
+from scan3d import imaging, interactive, voxtell, voxtell_engine
 
 
 def save(path, values, affine, units="mm"):
@@ -522,7 +522,9 @@ def test_a_stored_result_rebuilds_a_cold_session_with_every_mark_and_runs_only_l
 
     def stored(**change):
         digest = interactive._sha256(interactive._identity(after_refine))
-        return {"mask_path": str(after_refine), "mask_sha256": digest, "batches": 2, "engine": {k: result[k] for k in interactive.RESULT_IDENTITY}, **change}
+        # A history without a description has no VoxTell keys; the review reads absent keys as None.
+        engine = {k: result.get(k) for k in interactive.RESULT_IDENTITY}
+        return {"mask_path": str(after_refine), "mask_sha256": digest, "batches": 2, "engine": engine, **change}
 
     restored = predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts, "restored.nii.gz", batches=history, stored=stored())
     session = fixture.sessions[-1]
@@ -664,3 +666,125 @@ def test_include_only_adds_guards_single_polarity_steps_the_same_warm_and_replay
     for bad in ({"polarity_guard": "yes"}, {"polarity_guard": True, "legacy": True}):
         with pytest.raises(ValueError, match="apply boundary"):
             predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts[:2], "bad.nii.gz", batches=[boundary(2) | bad])
+
+
+class FakeVoxTell:
+    """VoxTell at its engine boundary: one fixed box for any description, partly inside the saved mask."""
+
+    calls = []
+
+    @staticmethod
+    def mask(shape):
+        found = np.zeros(shape, dtype=bool)
+        found[3:9, 5, 5] = True
+        return found
+
+    def find(self, image, affine, text, include, progress, cancelled, device):
+        FakeVoxTell.calls.append((text, include, device["selected_device"]))
+        progress("Finding the described structure with VoxTell, part 1 of 1")
+        found = self.mask(image.shape)
+        embedding = "bank" if voxtell.in_bank(text) else "encoder"
+        stats = {"kind": "text", "include": include, "embedding": embedding, "found_voxels": int(found.sum()), "patches": 1, "seconds": 0.0, "on_device": True}
+        return found, stats
+
+
+@pytest.fixture
+def described(batch_runtime_files, tmp_path, monkeypatch):
+    # The bank knows "liver"; any other description would need the encoder.
+    monkeypatch.setenv("SCAN3D_SEGMENTATION_MODELS", str(tmp_path / "models"))
+    labels = voxtell.voxtell_dir() / voxtell.LABELS
+    labels.parent.mkdir(parents=True)
+    labels.write_text('["liver"]')
+    monkeypatch.setattr(voxtell_engine, "VoxTell", FakeVoxTell)
+    monkeypatch.setattr(FakeVoxTell, "calls", [])
+    return batch_runtime_files
+
+
+def text(include=True, words="liver"):
+    return {"id": f"text-{words.replace(' ', '-')}", "kind": "text", "include": include, "text": words}
+
+
+def test_a_description_adds_or_removes_its_mask_and_only_a_history_with_one_names_voxtell(described, tmp_path):
+    fixture, messages = described, []
+    found = FakeVoxTell.mask(fixture.values.shape)
+    runtime = interactive.InteractiveRuntime()
+    added = predict(runtime, fixture, tmp_path, [text()], "add.nii.gz", batches=[boundary(1)], progress=messages.append)
+    assert isinstance(runtime._voxtell, FakeVoxTell)
+    runtime.release()
+    assert runtime._voxtell is None
+    np.testing.assert_array_equal(nib.load(tmp_path / "add.nii.gz").dataobj, fixture.baseline | found)
+    assert added["batch_statistics"] == [
+        {"kind": "text", "include": True, "embedding": "bank", "found_voxels": 6, "patches": 1, "seconds": 0.0, "on_device": True, "changed_voxels": 4}
+    ]
+    assert added["last_changed_bbox_ijk"] == [[5, 9], [5, 6], [5, 6]] and added["predictions_this_request"] == 1
+    assert "voxtell_sha256" in added and "text_encoder_sha256" not in added and added["voxtell"]["text_encoder"] is None
+    assert FakeVoxTell.calls == [("liver", True, "gpu:0")] and not any("liver" in message for message in messages)
+    removed = predict(interactive.InteractiveRuntime(), fixture, tmp_path, [text(False)], "remove.nii.gz", batches=[boundary(1)])
+    np.testing.assert_array_equal(nib.load(tmp_path / "remove.nii.gz").dataobj, fixture.baseline & ~found)
+    assert removed["batch_statistics"][0]["changed_voxels"] == 2
+    # Start from an empty mask, then Include: the description replaces the segment.
+    predict(interactive.InteractiveRuntime(), fixture, tmp_path, [text()], "replace.nii.gz", batches=[boundary(1)], options={"start_empty": True})
+    np.testing.assert_array_equal(nib.load(tmp_path / "replace.nii.gz").dataobj, found)
+    free = predict(interactive.InteractiveRuntime(), fixture, tmp_path, [text(words="the kidney of mr smith")], "free.nii.gz", batches=[boundary(1)])
+    assert free["voxtell"]["text_encoder"]["sha256"] == free["text_encoder_sha256"] and free["voxtell_sha256"] == added["voxtell_sha256"]
+    plain = predict(interactive.InteractiveRuntime(), fixture, tmp_path, [fixture.point("one", [7, 8, 9])], "plain.nii.gz", batches=[boundary(1)])
+    assert not {"voxtell_sha256", "text_encoder_sha256", "voxtell"} & set(plain)
+
+
+def test_marks_after_a_description_refine_it_with_every_earlier_mark_and_a_restore_matches_the_warm_run(described, tmp_path):
+    fixture = described
+    prompts = [fixture.point("one", [7, 8, 9]), text(), fixture.point("two", [3, 4, 5], False)]
+    history = [boundary(1), boundary(2), boundary(3)]
+    warm, results = interactive.InteractiveRuntime(), {}
+    for count in (1, 2, 3):
+        results[count] = predict(warm, fixture, tmp_path, prompts[:count], f"warm-{count}.nii.gz", batches=history[:count])
+    session = fixture.sessions[-1]
+    # The description became the session's mask with no forward pass, and the mark before it still guides the next step.
+    assert session.initial_modes == [False, False] and len(session.calls) == 2 and len(FakeVoxTell.calls) == 1
+    assert [(list(item["payload"]), item["include"]) for item in session.calls[-1]["evidence"]] == [([7, 8, 9], True), ([3, 4, 5], False)]
+    assert results[3]["reused_prompt_prefix"] and results[3]["batch_statistics"][0]["prediction_regions"] == 1
+    after_text = tmp_path / "warm-2.nii.gz"
+
+    def stored(**engine):
+        identity = {key: results[2].get(key) for key in interactive.RESULT_IDENTITY}
+        digest = interactive._sha256(interactive._identity(after_text))
+        return {"mask_path": str(after_text), "mask_sha256": digest, "batches": 2, "engine": {**identity, **engine}}
+
+    restored = predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts, "restored.nii.gz", batches=history, stored=stored())
+    assert restored["restored"]["batches"] == 2 and len(FakeVoxTell.calls) == 1
+    assert fixture.sessions[-1].calls[0]["evidence"] == session.calls[-1]["evidence"]
+    np.testing.assert_array_equal(nib.load(tmp_path / "restored.nii.gz").dataobj, nib.load(tmp_path / "warm-3.nii.gz").dataobj)
+    # Another VoxTell made the stored result: every step replays, the description too.
+    replayed = predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts, "replayed.nii.gz", batches=history, stored=stored(voxtell_sha256="0" * 64))
+    assert replayed["restored"] is None and replayed["replay_check"] == {"batches": 2, "changed_voxels": 0} and len(FakeVoxTell.calls) == 2
+    np.testing.assert_array_equal(nib.load(tmp_path / "replayed.nii.gz").dataobj, nib.load(tmp_path / "warm-3.nii.gz").dataobj)
+
+
+@pytest.mark.parametrize("words", ["liver", "the kidney of mr smith"])
+def test_a_stored_description_step_restores_with_voxtells_files_moved_aside(described, tmp_path, words):
+    fixture = described
+    prompts, history = [text(words=words), fixture.point("one", [7, 8, 9])], [boundary(1), boundary(2)]
+    first = predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts[:1], "first.nii.gz", batches=history[:1])
+    assert ("text_encoder_sha256" in first) == (words != "liver")
+    # A restore needs only the stored mask; whether the encoder was used is what the run recorded.
+    (voxtell.voxtell_dir() / voxtell.LABELS).unlink()
+    digest = interactive._sha256(interactive._identity(tmp_path / "first.nii.gz"))
+    engine = {key: first.get(key) for key in interactive.RESULT_IDENTITY}
+    stored = {"mask_path": str(tmp_path / "first.nii.gz"), "mask_sha256": digest, "batches": 1, "engine": engine}
+    result = predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts, "next.nii.gz", batches=history, stored=stored)
+    assert result["restored"]["batches"] == 1 and len(FakeVoxTell.calls) == 1
+    assert result.get("text_encoder_sha256") == first.get("text_encoder_sha256") and result["voxtell_sha256"] == first["voxtell_sha256"]
+
+
+def test_a_description_is_an_apply_step_of_its_own(described, tmp_path):
+    fixture = described
+    point = fixture.point("one", [7, 8, 9])
+    for prompts, history in (
+        ([point, text()], [boundary(2)]),
+        ([text()], [boundary(1, full=True)]),
+        ([text()], [boundary(1, guard=True)]),
+        ([text()], [boundary(1) | {"legacy": True}]),
+    ):
+        with pytest.raises(ValueError, match="of its own"):
+            predict(interactive.InteractiveRuntime(), fixture, tmp_path, prompts, batches=history)
+    assert fixture.sessions == [] and FakeVoxTell.calls == []
