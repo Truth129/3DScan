@@ -41,6 +41,7 @@ import SegmentationControls from './components/SegmentationControls.vue';
 import ExportViewerDialog from './components/ExportViewerDialog.vue';
 import DicomSegExport from './components/DicomSegExport.vue';
 import DicomSegImport from './components/DicomSegImport.vue';
+import PrintExport from './components/PrintExport.vue';
 import DicomViewExport from './components/DicomViewExport.vue';
 import OrthancAddSeries from './components/OrthancAddSeries.vue';
 import SeriesPicker from './components/SeriesPicker.vue';
@@ -438,7 +439,8 @@ function showVolumeSettings() {
 const topBar = ref<HTMLElement>(),
   segmentButton = ref<HTMLButtonElement>(),
   segImport = ref<InstanceType<typeof DicomSegImport>>(),
-  segExport = ref<InstanceType<typeof DicomSegExport>>();
+  segExport = ref<InstanceType<typeof DicomSegExport>>(),
+  printExport = ref<InstanceType<typeof PrintExport>>();
 function createVolumeView() {
   return defineAsyncComponent(() => import('./components/CornerstoneVolumeView.vue'));
 }
@@ -1762,6 +1764,16 @@ onBeforeUnmount(() => {
             :display="display"
             :disabled-reason="savedExportDisabledReason"
             :hide-trigger="place('seg-export') !== 'bar'"
+          /><PrintExport
+            v-if="!ctOnly"
+            ref="printExport"
+            :key="`print:${activeCase.id}:${revision.id}`"
+            :case-id="activeCase.id"
+            :revision="revision"
+            :display="display"
+            :color-overrides="colorOverrides"
+            :disabled-reason="savedExportDisabledReason"
+            :hide-trigger="place('print-export') !== 'bar'"
           /><button
             v-show="place('export-viewer') === 'bar'"
             class="button secondary compact export-viewer-button"
@@ -1770,7 +1782,12 @@ onBeforeUnmount(() => {
             @click="openExport"
           >
             Export viewer</button
-          ><TopBarMenu v-if="place('export-viewer') === 'export'" class="export-menu" title="Export saved masks or a portable viewer" panel-label="Export">
+          ><TopBarMenu
+            v-if="place('export-viewer') === 'export'"
+            class="export-menu"
+            title="Export saved masks, a print file or a portable viewer"
+            panel-label="Export"
+          >
             <template #trigger>Export<ChevronDown /></template>
             <template #default="{ close }">
               <template v-if="!ctOnly && segExport"
@@ -1785,6 +1802,18 @@ onBeforeUnmount(() => {
                 >
                   {{ segExport.label }}</button
                 ><small v-if="segExport.disabled" class="top-bar-menu-note">{{ segExport.disabled }}</small></template
+              ><template v-if="!ctOnly && printExport"
+                ><button
+                  type="button"
+                  class="top-bar-menu-item"
+                  :disabled="!!printExport.disabled"
+                  @click="
+                    close();
+                    printExport?.open();
+                  "
+                >
+                  {{ printExport.label }}</button
+                ><small v-if="printExport.disabled" class="top-bar-menu-note">{{ printExport.disabled }}</small></template
               ><button
                 type="button"
                 class="top-bar-menu-item"
@@ -1874,6 +1903,19 @@ onBeforeUnmount(() => {
               >
                 {{ segExport.label }}</button
               ><small v-if="segExport.disabled" class="top-bar-menu-note">{{ segExport.disabled }}</small></template
+            >
+            <template v-if="place('print-export') === 'more' && !ctOnly && printExport"
+              ><button
+                type="button"
+                class="top-bar-menu-item"
+                :disabled="!!printExport.disabled"
+                @click="
+                  close();
+                  printExport?.open();
+                "
+              >
+                {{ printExport.label }}</button
+              ><small v-if="printExport.disabled" class="top-bar-menu-note">{{ printExport.disabled }}</small></template
             >
             <template v-if="place('export-viewer') === 'more'"
               ><button

@@ -321,9 +321,9 @@ exports, then the layout, any job and your name. The worker shows at the bottom 
 Icon buttons name themselves on hover. An arrow after a link means it opens in a new tab.
 
 - Below 1400 px wide, **Import DICOM SEG…** moves under the **▾** beside **Segment CT…** when that
-  is offered, and **Export SEG…** and **Export viewer** under **Export ▾**. Below 1200 px, or
-  below 1400 px while a job or newer-version chip shows, **Series…**, **Source image** and
-  **+ Import scan** move under **⋯**.
+  is offered, and **Export SEG…**, **3D print…** and **Export viewer** under **Export ▾**. Below
+  1200 px, or below 1400 px while a job or newer-version chip shows, **Series…**, **Source image**
+  and **+ Import scan** move under **⋯**.
 - At 1000 px and narrower, every case action but **View** and review moves under **⋯**; the job
   chip and your name stay. The layout control is hidden, and **Anatomy** shows the side panel.
 - While such a chip shows below 1500 px, only the layout **▾** stays; it has every arrangement.
@@ -1000,9 +1000,9 @@ Limits:
 
 ## Export
 
-The HTML, DICOM SEG and DICOM view exports read the saved revision: first save or discard any
-draft, return to the current revision and turn off comparison. Exports can contain patient images
-and metadata, so treat them like the study itself.
+The HTML, DICOM SEG, 3D print and DICOM view exports read the saved revision: first save or
+discard any draft, return to the current revision and turn off comparison. Exports can contain
+patient images and metadata, so treat them like the study itself.
 
 **DICOM** and **Export SEG…** deliver to these places, depending on where the scan came from:
 
@@ -1091,6 +1091,29 @@ brush ROIs, one per mask on each slice it touches. Choose it, select the masks, 
 Overlaps stay, so there is no ranking, and there is no file. Sending ROIs and sending a SEG of the
 same masks count separately. The format is experimental, checked in OsiriX MD 14.3 on synthetic
 scans only, so compare the ROIs with the masks before you rely on them.
+
+### 3D printing
+
+**3D print…**, beside **Export SEG…**, saves the selected segments of a saved CT or MR revision as
+meshes for a 3D printer, in millimetres and in place, so the parts need no arranging. Choose
+**Prepare 3MF** (or **ZIP**, or **STL**), then **Download** when it is ready. The file builds with
+the dialog closed, and a file made earlier with the same settings is offered to **Download** again.
+
+- **File**: **Combined 3MF** is one object with a part per segment, each set to a filament; in
+  Bambu Studio each part opens on its filament. **STL per segment (ZIP)** holds one STL per
+  segment in shared coordinates: in Bambu Studio, select all the files and answer **Yes** to
+  loading them as one object with multiple parts. **One combined STL** is for one colour.
+- **Smoothing**: **None** keeps the voxel steps. **Light** softens them, and a segment one voxel
+  across, such as a small vessel, keeps half its width. **Strong** smooths more: segments a few
+  voxels across print thinner, and one a voxel across can vanish.
+- **Resolve overlaps**, on by default, gives each overlap to the higher segment, so neighbouring
+  parts share one boundary. Rank the segments with the arrows. A segment left with nothing is left
+  out and named when the file is ready.
+- **Filaments**, for a 3MF, is how many your printer holds, such as 4 for one AMS, and this browser
+  remembers it. Each colour gets its own filament while there are enough; otherwise the most
+  different colours take one each and the rest share the nearest. Change any part's **Filament** by
+  hand.
+- **Select visible** takes the segments switched on in the **Segments** list.
 
 ## Import existing DICOM SEG masks
 

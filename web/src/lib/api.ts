@@ -46,6 +46,7 @@ import {
   type DicomViewExportRequest,
   type DicomViewFileAvailability,
 } from './dicom-view';
+import type { PrintExportAvailability, PrintExportJob, PrintExportRequest } from './print-export';
 import { apiFetch } from './api-fetch';
 
 export class ApiError extends Error {
@@ -76,6 +77,7 @@ export const revisionUrl = (id: string, rid: string) => `${caseUrl(id)}/revision
 export const dicomSegFileUrl = (id: string, rid: string, exportId: string) => `${revisionUrl(id, rid)}/dicom-seg/${encodeURIComponent(exportId)}/segment.dcm`;
 export const dicomViewFileUrl = (id: string, rid: string, exportId: string) =>
   `${revisionUrl(id, rid)}/dicom-view-file/${encodeURIComponent(exportId)}/view.dcm`;
+export const printExportFileUrl = (id: string, rid: string, exportId: string) => `${revisionUrl(id, rid)}/print-export/${encodeURIComponent(exportId)}/file`;
 export interface CinematicReference {
   schema_version: 1;
   myocardium_hu: number;
@@ -133,6 +135,10 @@ export const api = {
     uploadView(`${revisionUrl(id, rid)}/dicom-view`, value, signal),
   exportDicomViewFile: (id: string, rid: string, value: Pick<DicomViewExportRequest, 'image' | 'referenceImageId'>, signal?: AbortSignal) =>
     uploadView(`${revisionUrl(id, rid)}/dicom-view-file`, value, signal),
+  printExportAvailability: (id: string, rid: string, signal?: AbortSignal) =>
+    request<PrintExportAvailability>(`${revisionUrl(id, rid)}/print-export`, { signal }),
+  exportPrint: (id: string, rid: string, data: PrintExportRequest, signal?: AbortSignal) =>
+    request<PrintExportJob>(`${revisionUrl(id, rid)}/print-export`, { ...json('POST', data), signal }),
   importDicomSeg(id: string, rid: string, files: readonly File[], signal?: AbortSignal) {
     const data = new FormData();
     data.append('revision_id', rid);

@@ -83,6 +83,7 @@ vi.mock('../src/components/CTOverlayPicker.vue', () => ({ default: { inheritAttr
 vi.mock('../src/components/CTReviewRail.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));
 vi.mock('../src/components/DicomSegExport.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));
 vi.mock('../src/components/DicomSegImport.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));
+vi.mock('../src/components/PrintExport.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));
 vi.mock('../src/components/ExportViewerDialog.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));
 vi.mock('../src/components/ImportDialog.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));
 vi.mock('../src/components/OrthancLaunchDialog.vue', () => ({ default: { inheritAttrs: false, render: () => null } }));

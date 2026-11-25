@@ -19,6 +19,7 @@ export const outboundExportKinds = [
   'report_file_export',
   'archive_report_export',
   'direct_report_export',
+  'print_file_export',
 ];
 /** Kinds a panel polls itself. None makes a revision, so the workspace never waits for one. */
 const ownPollerKinds = ['review_predict', 'coronary_analysis', 'report'];

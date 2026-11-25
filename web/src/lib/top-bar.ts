@@ -9,7 +9,7 @@ export const TOP_BAR_COMPACT_WIDTH = 1000;
 
 /** 'tight' is 'menus' with the case's own extras moved into ⋯ as well. */
 export type TopBarFold = 'full' | 'menus' | 'tight' | 'compact';
-export type TopBarAction = 'series' | 'import-scan' | 'segment' | 'seg-import' | 'review' | 'seg-export' | 'export-viewer';
+export type TopBarAction = 'series' | 'import-scan' | 'segment' | 'seg-import' | 'review' | 'seg-export' | 'print-export' | 'export-viewer';
 /** The bar itself, the ▾ beside Segment, Export ▾ or ⋯. */
 export type TopBarPlace = 'bar' | 'segment' | 'export' | 'more';
 
@@ -25,7 +25,7 @@ export function topBarPlace(fold: TopBarFold, action: TopBarAction): TopBarPlace
   if (fold === 'compact') return action === 'review' ? 'bar' : 'more';
   if (fold === 'full') return 'bar';
   if (action === 'seg-import') return 'segment';
-  if (action === 'seg-export' || action === 'export-viewer') return 'export';
+  if (action === 'seg-export' || action === 'print-export' || action === 'export-viewer') return 'export';
   return fold === 'tight' && (action === 'series' || action === 'import-scan') ? 'more' : 'bar';
 }
 
