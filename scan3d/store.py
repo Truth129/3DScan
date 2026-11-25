@@ -29,7 +29,18 @@ OUTBOUND_KINDS = frozenset({"orthanc_export", "orthanc_view_export", "orthanc_ro
 DIRECT_KINDS = frozenset({"direct_seg_export", "direct_view_export", "direct_report_export"})
 # Every kind an export manager runs and cancels. A file export sends nothing; an archive export
 # or a direct send finishes within its own job, so nothing continues after it stops.
-EXPORT_KINDS = OUTBOUND_KINDS | DIRECT_KINDS | {"view_file_export", "archive_seg_export", "archive_view_export", "report_file_export", "archive_report_export"}
+EXPORT_KINDS = (
+    OUTBOUND_KINDS
+    | DIRECT_KINDS
+    | {
+        "view_file_export",
+        "archive_seg_export",
+        "archive_view_export",
+        "report_file_export",
+        "archive_report_export",
+        "print_file_export",
+    }
+)
 
 
 def job_lane(job):

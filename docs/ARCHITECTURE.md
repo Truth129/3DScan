@@ -59,6 +59,7 @@ viewer rather than replacing one.
 | `scan3d/imaging.py`, `surfaces.py`, `surface_glb.py`                    | Masks, measurements, slice geometry, GLB surfaces       |
 | `scan3d/review_volume.py`, `volume_mask_union.py`                       | Volume and frame transport, display unions              |
 | `scan3d/agreement.py`, `portable_export.py`, `slicer_io.py`             | Agreement metrics, offline HTML, Slicer exchange        |
+| `scan3d/print_meshes.py`, `print_exports.py`                            | 3D print surfaces, 3MF and STL files, and their job     |
 | `scan3d/coronary.py`, `vessel_geometry.py`, `ffr_physics.py`            | Research CT-FFR job, centrelines and areas, pressure    |
 | `scan3d/lumen_ct.py`                                                    | Lumen mask widths corrected from the CT values          |
 | `scan3d/reports.py`, `*_report.py`, `report_worker.py`                  | Measurement reports, their definitions and worker       |
@@ -378,6 +379,10 @@ correction rebuilds only what changed.
 - **QC** flags disconnected components and masks that touch the scan boundary.
 - **Surfaces.** `surfaces.py` contours masks with VTK through the full affine into quantized GLBs
   with gzip siblings.
+- **Print files.** `print_meshes.py` runs VTK's surface nets once over a label map painted in rank
+  order, so touching segments share one boundary. It smooths in voxel space scaled by each axis's
+  length, then maps vertices through the full affine to LPS mm. `print_exports.py` runs it as the
+  `print_file_export` job and keeps the file in the case folder ([API.md](API.md#3d-print-file)).
 
 ## Coronary analysis
 
@@ -746,7 +751,7 @@ fails the request. The actions are:
   the change
 - Archive and export: `archive.query`, `archive.launch`, `export.slicer`, `export.html`,
   `export.seg`, `export.seg_file`, `export.view`, `export.view_file`, `export.report`,
-  `export.report_file`
+  `export.report_file`, `export.print`, `export.print_file`
 
 **Network.** 3DScan runs no DICOM listener and sends no scan to a model or license host. It makes
 only these outbound connections:

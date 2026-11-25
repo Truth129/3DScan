@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from . import identity
 from .access import ARCHIVE_REFUSED
 from .accounts import TooManyAttempts, WrongPassword
-from .api_models import Activate, CaseRename, DicomSegExport, GrowBranch, Process, Purge, Refine, Review, Segment
+from .api_models import Activate, CaseRename, DicomSegExport, GrowBranch, PrintExport, Process, Purge, Refine, Review, Segment
 from .api_session import secure_enough
 from .disk_usage import case_sizes, storage_report
 from .errors import Conflict, NotFound
@@ -249,6 +249,20 @@ def add_routes(app, service):
     def dicom_view_file(case_id: str, revision_id: str, export_id: str):
         path = service.view_file_exports.prepared_file(case_id, revision_id, export_id)
         return FileResponse(path, media_type="application/dicom", filename=f"scan3d-view-{revision_id[:8]}-{export_id[-8:]}.dcm")
+
+    # A file to 3D print, made on the CPU lane from the saved masks. It stays on this machine.
+    @app.get("/api/cases/{case_id}/revisions/{revision_id}/print-export")
+    def print_export_availability(case_id: str, revision_id: str):
+        return service.print_exports.availability(case_id, revision_id)
+
+    @app.post("/api/cases/{case_id}/revisions/{revision_id}/print-export")
+    def print_export(case_id: str, revision_id: str, body: PrintExport):
+        return public_job(service.print_exports.start(case_id, revision_id, body.model_dump()))
+
+    @app.get("/api/cases/{case_id}/revisions/{revision_id}/print-export/{export_id}/file")
+    def print_file(case_id: str, revision_id: str, export_id: str):
+        path, media_type, name = service.print_exports.prepared_file(case_id, revision_id, export_id)
+        return FileResponse(path, media_type=media_type, filename=name)
 
     @app.get("/api/cases/{case_id}/revisions/{revision_id}/cinematic-reference")
     def cinematic_reference(case_id: str, revision_id: str):

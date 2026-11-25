@@ -57,6 +57,7 @@ class Service:
         self._direct_seg_exports = None
         self._direct_view_exports = None
         self._report_exports = {}
+        self._print_exports = None
         self._lane_guard = threading.Lock()
         self._running_lanes = 0
         self._preparation_slots = None
@@ -181,6 +182,14 @@ class Service:
     def direct_report_exports(self):
         return self._report_exporter("DirectReportExports")
 
+    @property
+    def print_exports(self):
+        if self._print_exports is None:
+            from .print_exports import PrintExports
+
+            self._print_exports = PrintExports(self)
+        return self._print_exports
+
     def import_kind(self, case_id):
         """Where a case's images came from: "orthanc", "dicomweb", or None for a folder or ZIP."""
         return (self.store.get("cases", case_id).get("import_source") or {}).get("kind")
@@ -203,6 +212,7 @@ class Service:
             "report_file_export": self.report_file_exports,
             "archive_report_export": self.archive_report_exports,
             "direct_report_export": self.direct_report_exports,
+            "print_file_export": self.print_exports,
         }[kind]
 
     def _interactive(self):
@@ -251,6 +261,7 @@ class Service:
         self.report_file_exports.recover()
         self.archive_report_exports.recover()
         self.direct_report_exports.recover()
+        self.print_exports.recover()
         # Only a lane writes here, and none runs yet, so what is left came from a hard stop. It names no case.
         for leftover in (self.settings.data_dir / "orthanc-staging").glob("transfer-*"):
             try:

@@ -124,6 +124,26 @@ class DicomSegExport(Input):
     format: Literal["seg", "osirix_roi"] = "seg"
 
 
+class PrintSegment(Input):
+    id: str = Field(strict=True, min_length=1, max_length=200)
+    # A slicer's filament slot, as Bambu Studio numbers them with up to four AMS units.
+    filament: int = Field(1, strict=True, ge=1, le=16)
+
+
+class PrintExport(Input):
+    format: Literal["3mf", "stl_zip", "stl"]
+    smoothing: Literal["none", "light", "strong"]
+    resolve_overlaps: bool = Field(True, strict=True)
+    # In overlap rank, highest first.
+    structures: list[PrintSegment] = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def distinct(self):
+        if len({item.id for item in self.structures}) != len(self.structures):
+            raise ValueError("Choose each segment once")
+        return self
+
+
 class Process(Input):
     series_uid: str
     profile: StudyProfile = "chest_abdomen"

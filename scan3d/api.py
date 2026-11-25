@@ -53,12 +53,12 @@ class SelectiveGZip:
 
     GLB routes negotiate cached gzip files themselves. Pre-gzipped CT chunks and
     review frames declare Content-Encoding and pass through unchanged.
-    Slicer ZIPs are already compressed, and HTML and SEG exports keep
-    Content-Length so browsers can show download progress.
+    Slicer ZIPs and 3MF print files are already compressed, and HTML, SEG and
+    print exports keep Content-Length so browsers can show download progress.
     Level 5 is within 0.5% of level 9's size on the viewer bundles at half the CPU.
     """
 
-    _skip = re.compile(r"/(?:slicer\.zip|export\.html|segment\.dcm|view\.dcm)$")
+    _skip = re.compile(r"/(?:slicer\.zip|export\.html|segment\.dcm|view\.dcm|print-export/[^/]+/file)$")
     _glb = re.compile(r"^/api/cases/[^/]+/revisions/[^/]+/(?:model\.glb|surfaces/[^/]+\.glb)$")
 
     def __init__(self, app):

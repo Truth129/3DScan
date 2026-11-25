@@ -113,6 +113,8 @@ RULES = {
     ("GET", f"{_REVISION}/dicom-view-file"): Rule("case"),
     ("POST", f"{_REVISION}/dicom-view-file"): Rule("case", "export.view"),
     ("GET", f"{_REVISION}/dicom-view-file/{{export_id}}/view.dcm"): Rule("case", "export.view_file"),
+    ("POST", f"{_REVISION}/print-export"): Rule("case", "export.print"),
+    ("GET", f"{_REVISION}/print-export/{{export_id}}/file"): Rule("case", "export.print_file"),
     # A report's DICOM series follows the view's rules: the archive for a delivery, the case for a file.
     ("GET", f"{_REPORT}/dicom"): Rule("case_archive"),
     ("POST", f"{_REPORT}/dicom"): Rule("case_archive", "export.report"),

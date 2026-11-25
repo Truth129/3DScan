@@ -57,8 +57,8 @@ so a key, password or link code is never echoed.
   `Cache-Control: private, no-cache` with an `ETag`, and a matching `If-None-Match` gets a 304.
   `slicer.zip` has the same policy but never answers 304.
 - **Compression.** JSON and viewer assets of at least 1 KiB use dynamic gzip. GLB routes negotiate
-  stored gzip files. `slicer.zip`, `export.html`, `segment.dcm` and `view.dcm` are left alone and
-  keep `Content-Length`.
+  stored gzip files. `slicer.zip`, `export.html`, `segment.dcm`, `view.dcm` and a print file are left
+  alone and keep `Content-Length`.
 
 ## Sign-in
 
@@ -277,8 +277,8 @@ null for an empty mask. DICOM SEG structures also carry a `dicom_seg` provenance
   (OsiriX ROIs), `orthanc_view_export`, `view_file_export`, `archive_seg_export`,
   `archive_view_export` (DICOMweb), `direct_seg_export`, `direct_view_export` (C-STORE), the
   [report exports](#report-dicom-export) `orthanc_report_export`, `report_file_export`,
-  `archive_report_export` and `direct_report_export`, `dicom_seg_import`, `coronary_analysis` or
-  `report`.
+  `archive_report_export` and `direct_report_export`, `dicom_seg_import`, `coronary_analysis`,
+  `report` or `print_file_export` ([3D print file](#3d-print-file)).
   [ARCHITECTURE.md](ARCHITECTURE.md#jobs-and-lanes) lists the lanes.
 - `revision_id`: the new revision once committed, the exported one for an export, or the analysed
   one for a [coronary analysis](#coronary-analysis) or a [report](#measurement-reports), which
@@ -377,6 +377,8 @@ Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 | `GET`, `POST .../dicom-view`                                | 3D view export status and start                   | No              |
 | `GET`, `POST .../dicom-view-file`                           | 3D view file status and start                     | No              |
 | `GET .../dicom-view-file/{export_id}/view.dcm`              | Prepared 3D view file                             | No              |
+| `GET`, `POST .../print-export`                              | 3D print file status and start                    | No              |
+| `GET .../print-export/{export_id}/file`                     | Prepared 3D print file                            | No              |
 | `GET`, `POST .../reports/{report}/{analysis_id}/dicom`      | Report DICOM export status and start              | No              |
 | `GET`, `POST .../reports/{report}/{analysis_id}/dicom-file` | Report DICOM file status and start                | No              |
 | `GET .../{analysis_id}/dicom-file/{export_id}/report.zip`   | Prepared report DICOM file                        | No              |
@@ -1456,6 +1458,51 @@ overlays or volume masking need them.
 Structure references must belong to the saved revision. Limits are 512 MiB of CT samples, 192 MiB of
 selected masks, 128 MiB of surfaces, 512 MiB of HTML and 256 embedded masks, with 413 before
 streaming. Paths and acquisition identifiers stay out of the manifest.
+
+### 3D print file
+
+Chosen segments of a saved revision become a file to 3D print, kept on this machine: a 3MF for a
+multi-colour printer, an STL per segment in a ZIP, or one STL.
+
+- **`GET .../print-export`** returns `{available, reason?, exports: Job[]}`. A revision with no
+  segments is unavailable, and a candidate alias is 404.
+- **`POST .../print-export`** takes `{format: "3mf" | "stl_zip" | "stl", smoothing: "none" | "light"
+  | "strong", resolve_overlaps?: true, structures: [{id, filament?: 1}]}` and returns a
+  `print_file_export` job on the CPU lane. `structures` holds 1 to 1000 distinct segments in overlap
+  rank, highest first, and `filament` is 1 to 16. A candidate alias or a segment not in the revision
+  is 400.
+- **`GET .../print-export/{export_id}/file`** serves a completed export's file after checking its
+  hash. Any other `export_id`, malformed included, is 404. `export_id` is the job ID. The type is `model/3mf`, `application/zip` or `model/stl`,
+  and the name `scan3d-print-<rev8>-<id8>.<3mf|zip|stl>`.
+
+**Geometry.** Surfaces come from the saved masks, never the display meshes, in patient LPS
+millimetres through the full affine.
+
+- With `resolve_overlaps`, one label map is painted in rank order, so the higher-ranked segment keeps
+  a shared voxel, and contoured once: touching parts share one boundary. A segment left with no
+  voxel is named in `skipped`. Without it, each segment is contoured alone and parts may overlap.
+- `none` keeps the voxel boundary exactly. `light` runs 8 constrained smoothing passes in which no
+  vertex moves more than a quarter voxel along any voxel axis, so a segment one voxel across keeps
+  half its width. `strong` runs 24 passes with half a voxel: a segment 2 to 4 voxels across keeps
+  only 25% to 60% of its volume, and one a voxel across flattens. A 12 mm sphere loses about 1.5% or
+  7% of its volume.
+- Parts are closed and wound outward, except where two voxels of a part touch only along an edge,
+  which leaves a non-manifold edge for the slicer to repair. With `resolve_overlaps`, the single STL
+  also has one wherever two parts touch only along an edge.
+
+**Files.** No file holds a patient detail.
+
+- 3MF: one object, `3DScan segments`, with one part per segment, named after it, and its filament in
+  `Metadata/model_settings.config`, which Bambu Studio reads. The application is `3DScan`.
+- ZIP: `<segment name>.stl` for each part, made safe and distinct, all in the same coordinates.
+- STL: one binary STL, the union's outer surface with `resolve_overlaps` and every part together
+  without. Each STL header reads `3DScan <segment name or "combined"> LPS mm`.
+
+**Result.** `format`, `smoothing`, `resolve_overlaps`, `structures` as requested, `bytes`,
+`sha256`, `triangles`, `parts: [{id, name, filament, triangles}]` in rank order, each part's
+triangles in the file, and `skipped`.
+The job fails if every chosen segment is empty. A restart fails a running export and keeps a queued
+one. The file is in the case folder, so Delete forever removes it.
 
 ## DICOM SEG
 
