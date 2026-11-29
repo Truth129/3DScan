@@ -126,6 +126,7 @@ class BatchRuntimeSession(FakeSession):
         self.do_autozoom = True
         self.evidence, self.calls, self.full_calls, self.initial_modes = [], [], [], []
         self.after_batch = self.after_full = None
+        self._interaction_regions = SimpleNamespace(add=lambda channel, box: None)
 
     def set_image(self, image):
         super().set_image(image)

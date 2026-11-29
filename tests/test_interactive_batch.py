@@ -45,12 +45,16 @@ class FakeSession:
         self.calls = []
         self.after_prediction = None
         self.prev_seg = np.zeros(shape, dtype=np.float16)
+        self.tracked = []
+        self._interaction_regions = SimpleNamespace(add=lambda channel, box: self.tracked.append((channel, box)))
 
     def _get_prev_seg_channel(self):
         return 0
 
     def _paste_interactions(self, channel, source, bbox, record_undo=True):
         assert channel == 0 and record_undo is False and source.dtype == np.float16
+        # nnInteractive 2.7 feeds the network only tracked regions, so the write must be tracked first.
+        assert (channel, bbox) in self.tracked
         self.prev_seg[tuple(slice(a, b) for a, b in bbox)] = source
 
     def set_do_autozoom(self, value):
@@ -105,7 +109,7 @@ class FakeSession:
 
 @pytest.fixture(autouse=True)
 def engine_version(monkeypatch):
-    monkeypatch.setattr(batch.metadata, "version", lambda name: "2.6.0")
+    monkeypatch.setattr(batch.metadata, "version", lambda name: "2.7.1")
 
 
 def test_nearby_points_share_one_native_patch_and_distant_points_are_not_dropped():
@@ -199,7 +203,7 @@ def test_version_and_model_capability_guards(monkeypatch):
     monkeypatch.setattr(batch.metadata, "version", lambda name: "2.7.0")
     with pytest.raises(RuntimeError, match="pinned"):
         batch.register_and_predict(session, [point("one", [20, 20, 1])], lambda m: None, lambda: False)
-    monkeypatch.setattr(batch.metadata, "version", lambda name: "2.6.0")
+    monkeypatch.setattr(batch.metadata, "version", lambda name: "2.7.1")
     session.supported_interactions["points"] = False
     with pytest.raises(ValueError, match="does not support"):
         batch.register_and_predict(session, [point("one", [20, 20, 1])], lambda m: None, lambda: False)

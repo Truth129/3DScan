@@ -28,7 +28,7 @@ from .imaging import _binary, _image, _save_mask, _voxel
 from .segmentation import SegmentationCancelled, _device_info
 
 
-ENGINE_VERSION = "2.6.0"
+ENGINE_VERSION = "2.7.1"
 MODEL_ID = "nnInteractive_v1.0"
 MODEL_REPOSITORY = "MIC-DKFZ/nnInteractive"
 MODEL_REVISION = "3f308d751c00644e4fde6f09c600264b393b21b5"

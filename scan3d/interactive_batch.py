@@ -1,4 +1,4 @@
-"""Coverage-preserving batched prompts for the pinned nnInteractive 2.6 API.
+"""Coverage-preserving batched prompts for the pinned nnInteractive 2.7 API.
 
 Upstream queues prompt centers but predicts only the last queued center. This
 adapter registers all prompt evidence first, then supplies one explicitly
@@ -20,7 +20,7 @@ from .segmentation import SegmentationCancelled
 
 
 ADAPTER_VERSION = 1
-SUPPORTED_ENGINE_VERSION = "2.6.0"
+SUPPORTED_ENGINE_VERSION = "2.7.1"
 
 
 def _integers(values, name, length=3):
@@ -200,7 +200,7 @@ def register_and_predict(session, prompts, progress, cancelled, *, autozoom=True
     the internal network forwards used by AutoZoom and detailed refinement.
     """
     if metadata.version("nnInteractive") != SUPPORTED_ENGINE_VERSION:
-        raise RuntimeError("Batched inference requires the pinned nnInteractive 2.6.0 adapter")
+        raise RuntimeError("Batched inference requires the pinned nnInteractive 2.7.1 adapter")
     if not isinstance(autozoom, bool):
         raise ValueError("AutoZoom must be an explicit boolean")
     plans = plan_batches(prompts, session.configuration_manager.patch_size, session.MAX_AUTOZOOM_FACTOR, session.original_image_shape[1:])
@@ -250,7 +250,7 @@ def keep_marks(session, marks, cancelled):
     later Applies are guided by them as if no reset had happened.
     """
     if metadata.version("nnInteractive") != SUPPORTED_ENGINE_VERSION:
-        raise RuntimeError("Keeping marks requires the pinned nnInteractive 2.6.0 adapter")
+        raise RuntimeError("Keeping marks requires the pinned nnInteractive 2.7.1 adapter")
     for mark in marks:
         _check_cancelled(cancelled)
         _register(session, mark)
@@ -270,7 +270,7 @@ def refine_whole_mask(session, progress, cancelled, *, autozoom=True, marks=()):
     gesture batches. Callers invalidate the warm runtime if it fails.
     """
     if metadata.version("nnInteractive") != SUPPORTED_ENGINE_VERSION:
-        raise RuntimeError("Whole-mask refinement requires the pinned nnInteractive 2.6.0 adapter")
+        raise RuntimeError("Whole-mask refinement requires the pinned nnInteractive 2.7.1 adapter")
     if not isinstance(autozoom, bool):
         raise ValueError("AutoZoom must be an explicit boolean")
     # These are optional checkpoint capabilities in the vendor session API;
@@ -323,7 +323,7 @@ def guard_polarity(session, target, snapshot, include):
     mask the reader sees, as a session restored from this result does.
     """
     if metadata.version("nnInteractive") != SUPPORTED_ENGINE_VERSION:
-        raise RuntimeError("The polarity guard requires the pinned nnInteractive 2.6.0 adapter")
+        raise RuntimeError("The polarity guard requires the pinned nnInteractive 2.7.1 adapter")
     if not isinstance(include, bool):
         raise ValueError("The guarded polarity must be an explicit boolean")
     reverted, low, high = 0, None, None
@@ -344,5 +344,10 @@ def guard_polarity(session, target, snapshot, include):
         box = [[int(a), int(b)] for a, b in zip(low, high)]
         # The runtime keeps interactions in blosc2 (`_new_session`), whose paste takes a NumPy region.
         region = target[tuple(slice(a, b) for a, b in box)].astype(np.float16)
-        session._paste_interactions(session._get_prev_seg_channel(), region, box, record_undo=False)
+        channel = session._get_prev_seg_channel()
+        # The engine feeds the network only regions it tracks as possibly nonzero. Every voxel set here was
+        # in the initial mask's box or the step's paste, both tracked, but say so rather than rely on it.
+        # The step's paste already saved this region's undo pre-image.
+        session._interaction_regions.add(channel, box)
+        session._paste_interactions(channel, region, box, record_undo=False)
     return {"include": include, "reverted_voxels": reverted, "reverted_bbox_ijk": [[int(a), int(b)] for a, b in zip(low, high)] if reverted else None}

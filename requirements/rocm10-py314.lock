@@ -2281,16 +2281,16 @@ nibabel==5.3.2 \
     #   trx-python
     #   voxtell
     # from https://pypi.org/simple
-nninteractive==2.6.0 \
-    --hash=sha256:66c4ebb450035416b67ec2e7bebaf8213881436a7f6ace5575feec2730b9f61f \
-    --hash=sha256:b4217e40b8361dba83629ed351db0a06d2b4773507ab90278d4e11aca4b2264a
+nninteractive==2.7.1 \
+    --hash=sha256:b82c6866df433926950387830e2c34f66dd06e01439423125f63945d599a94f7 \
+    --hash=sha256:e7984ba6d9af3bf860d8356133e8e2b429c6c171c5a8dca25d8842615411efff
     # via
     #   -c requirements/rocm10-py314-baseline.constraints
     #   -r requirements/rocm10-py314.in
     # from https://pypi.org/simple
-nninteractive-client==2.6.0 \
-    --hash=sha256:1186c30d1482c82884024c00b599a7ab0759a52b4a95b6e5850ade937f573af6 \
-    --hash=sha256:e84bbc4983d3e3fc33b17562f964810e2063ae292cf583680be0a1127a9ed351
+nninteractive-client==2.7.1 \
+    --hash=sha256:95d7b97b066bc786b54cc81db04dfbab95d67c188413af8d63a8ec183faf1918 \
+    --hash=sha256:b0eb4b0d4fd49e45a7fc9d5ac26711a24395da03476b03e678d8d012fe913284
     # via
     #   -c requirements/rocm10-py314-baseline.constraints
     #   nninteractive

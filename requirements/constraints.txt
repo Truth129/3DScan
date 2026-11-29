@@ -76,8 +76,8 @@ narwhals==2.27.1
 ndindex==1.10.1
 networkx==3.7
 nibabel==5.3.2
-nninteractive==2.6.0
-nninteractive-client==2.6.0
+nninteractive==2.7.1
+nninteractive-client==2.7.1
 nnunetv2==2.8.1
 numexpr==2.14.2
 numpy==2.3.5
