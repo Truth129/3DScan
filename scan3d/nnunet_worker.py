@@ -7,6 +7,7 @@ TotalSegmentator's --report, so segmentation.segment checks both engines alike.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from importlib import metadata
 import json
 import os
@@ -78,8 +79,65 @@ def largest_piece(mask, largest):
     return pieces == np.bincount(pieces.ravel())[1:].argmax() + 1
 
 
-def full_size_labels(logits, resample, properties, transpose_backward):
-    """nnU-Net's export, one channel at a time.
+EXPORT_THREADS = 8
+
+
+def free_memory():
+    """Bytes this process may still take: Linux's MemAvailable, under a cgroup v2 limit if one is set."""
+    try:
+        with open("/proc/meminfo") as meminfo:
+            free = next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
+    except (OSError, StopIteration, ValueError):
+        return 0
+    try:
+        limit = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if limit != "max":
+            free = min(free, int(limit) - int(Path("/sys/fs/cgroup/memory.current").read_text()))
+    except (OSError, ValueError):
+        pass
+    return free
+
+
+def export_threads(configuration, source_spacing, target_spacing, voxels):
+    """How many channels to resample at once, within a quarter of the free memory.
+
+    Each resampling holds nnU-Net's float64 temporaries: about 11 bytes per output voxel,
+    or about 80 on its separate-z path (an mgrid and a coordinate map), measured on
+    nnU-Net 2.8.1, so this budgets 16 and 96. An unknown function or free memory gives one.
+    """
+    from nnunetv2.preprocessing.resampling.default_resampling import ANISO_THRESHOLD, determine_do_sep_z_and_axis
+
+    settings = getattr(configuration, "configuration", {})
+    separate = True
+    if settings.get("resampling_fn_probabilities") == "resample_data_or_seg_to_shape":
+        kwargs = settings["resampling_fn_probabilities_kwargs"]
+        separate, _ = determine_do_sep_z_and_axis(
+            kwargs.get("force_separate_z", False),
+            source_spacing,
+            target_spacing,
+            kwargs.get("separate_z_anisotropy_threshold", ANISO_THRESHOLD),
+        )
+    return int(max(1, min(EXPORT_THREADS, free_memory() // 4 // ((96 if separate else 16) * max(voxels, 1)))))
+
+
+def resampled_channels(logits, resample, threads=1):
+    """Each channel resampled, in channel order, `threads` at a time.
+
+    nnU-Net resamples a channel on one core, which was most of a 41-channel export.
+    scipy releases the GIL, so threads run in parallel; at most one window of
+    channels is in flight, and the order keeps the caller's result exact.
+    """
+
+    def one(channel):
+        return np.asarray(resample(logits[channel : channel + 1]), dtype=np.float32)[0]
+
+    with ThreadPoolExecutor(threads) as pool:
+        for start in range(0, len(logits), threads):
+            yield from pool.map(one, range(start, min(start + threads, len(logits))))
+
+
+def full_size_labels(logits, resample, properties, transpose_backward, threads=1):
+    """nnU-Net's export, a few channels at a time.
 
     Upstream resamples all channels together, which takes tens of GB for 41 channels on a
     large CT. The result is the same, because the argmax needs only a running best.
@@ -87,8 +145,7 @@ def full_size_labels(logits, resample, properties, transpose_backward):
     shape = properties["shape_after_cropping_and_before_resampling"]
     best = np.full(shape, -np.inf, dtype=np.float32)
     labels = np.zeros(shape, dtype=np.uint8)
-    for channel in range(len(logits)):
-        values = np.asarray(resample(logits[channel : channel + 1]), dtype=np.float32)[0]
+    for channel, values in enumerate(resampled_channels(logits, resample, threads)):
         winners = values > best
         labels[winners] = channel
         best[winners] = values[winners]
@@ -97,15 +154,15 @@ def full_size_labels(logits, resample, properties, transpose_backward):
     return restored.transpose(transpose_backward)
 
 
-def region_labels(logits, resample, properties, transpose_backward, order, above_half):
-    """nnU-Net's export for a region-based model, one channel at a time.
+def region_labels(logits, resample, properties, transpose_backward, order, above_half, threads=1):
+    """nnU-Net's export for a region-based model, a few channels at a time.
 
     A voxel takes the value of the last region, in output order, that above_half marks.
     """
     shape = properties["shape_after_cropping_and_before_resampling"]
     labels = np.zeros(shape, dtype=np.uint8)
-    for channel, value in enumerate(order):
-        labels[above_half(np.asarray(resample(logits[channel : channel + 1]), dtype=np.float32)[0])] = value
+    for value, values in zip(order, resampled_channels(logits, resample, threads)):
+        labels[above_half(values)] = value
     restored = np.zeros(properties["shape_before_cropping"], dtype=np.uint8)
     restored[tuple(slice(*limits) for limits in properties["bbox_used_for_cropping"])] = labels
     return restored.transpose(transpose_backward)
@@ -210,9 +267,11 @@ def predict(model, model_folder, image, spacing, device, step=lambda _: None):
         return (torch.sigmoid(torch.from_numpy(values)) > 0.5).numpy()
 
     def export(logits):
+        # Measured when the logits are already held, so the budget leaves room for them.
+        threads = export_threads(configuration, configuration.spacing, target, int(np.prod(shape)))
         if manager.has_regions:
-            return region_labels(logits, resample, properties, plans.transpose_backward, manager.regions_class_order, above_half)
-        return full_size_labels(logits, resample, properties, plans.transpose_backward)
+            return region_labels(logits, resample, properties, plans.transpose_backward, manager.regions_class_order, above_half, threads)
+        return full_size_labels(logits, resample, properties, plans.transpose_backward, threads)
 
     if not model.vote:
         logits = predictor.predict_logits_from_preprocessed_data(prepared["data"]).cpu()

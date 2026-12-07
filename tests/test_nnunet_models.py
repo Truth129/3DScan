@@ -223,7 +223,8 @@ def test_model_axes_on_a_sheared_grid_face_the_patient_and_keep_every_voxel():
 
 
 def test_one_channel_export_gives_nnunets_full_export():
-    logits = np.random.default_rng(2).normal(size=(5, 8, 9, 10)).astype(np.float32)
+    # More channels than one window of export threads, so windows and their order count.
+    logits = np.random.default_rng(2).normal(size=(2 * nnunet_worker.EXPORT_THREADS + 3, 8, 9, 10)).astype(np.float32)
     cropped = (10, 12, 14)
     zoom = [new / old for new, old in zip(cropped, logits.shape[1:])]
     properties = {
@@ -235,7 +236,7 @@ def test_one_channel_export_gives_nnunets_full_export():
     def resample(data):
         return np.stack([ndi.zoom(channel, zoom, order=1) for channel in data])
 
-    labels = nnunet_worker.full_size_labels(logits, resample, properties, [2, 0, 1])
+    labels = nnunet_worker.full_size_labels(logits, resample, properties, [2, 0, 1], nnunet_worker.EXPORT_THREADS)
     expected = np.zeros(properties["shape_before_cropping"], np.uint8)
     expected[1:11, 2:14, 0:14] = resample(logits).argmax(0)
     assert labels.dtype == np.uint8 and np.array_equal(labels, expected.transpose(2, 0, 1))
@@ -255,6 +256,37 @@ def test_region_export_gives_each_voxel_the_last_region_above_half():
     restored = np.zeros((6, 5, 7), np.uint8)
     restored[1:5, 0:5, 1:7] = expected
     assert labels.dtype == np.uint8 and np.array_equal(labels, restored.transpose(2, 0, 1))
+
+
+def test_region_export_keeps_region_order_across_export_threads():
+    # Every region covers the voxel, so only the last in order may win, past the first window of threads.
+    count = 2 * nnunet_worker.EXPORT_THREADS + 3
+    logits = np.ones((count, 2, 2, 2), np.float32)
+    order = list(range(count, 0, -1))
+    properties = {
+        "shape_after_cropping_and_before_resampling": (2, 2, 2),
+        "shape_before_cropping": (2, 2, 2),
+        "bbox_used_for_cropping": [[0, 2], [0, 2], [0, 2]],
+    }
+    labels = nnunet_worker.region_labels(logits, lambda channel: channel, properties, [0, 1, 2], order, lambda values: values > 0, nnunet_worker.EXPORT_THREADS)
+    assert (labels == order[-1]).all()
+
+
+def test_export_threads_fit_a_quarter_of_free_memory(monkeypatch):
+    class Configuration:
+        configuration = {
+            "resampling_fn_probabilities": "resample_data_or_seg_to_shape",
+            "resampling_fn_probabilities_kwargs": {"is_seg": False, "order": 1, "order_z": 0, "force_separate_z": None},
+        }
+
+    monkeypatch.setattr(nnunet_worker, "free_memory", lambda: 4 * 96 * 10**6 * 3)
+    voxels = 10**6
+    assert nnunet_worker.export_threads(Configuration, [1.5] * 3, [1.0] * 3, voxels) == nnunet_worker.EXPORT_THREADS
+    assert nnunet_worker.export_threads(Configuration, [1.5] * 3, [5.0, 0.8, 0.8], voxels) == 3  # Separate z.
+    Configuration.configuration = {**Configuration.configuration, "resampling_fn_probabilities": "resample_torch_simple"}
+    assert nnunet_worker.export_threads(Configuration, [1.5] * 3, [1.0] * 3, voxels) == 3  # Unknown: costed as separate z.
+    monkeypatch.setattr(nnunet_worker, "free_memory", lambda: 0)
+    assert nnunet_worker.export_threads(Configuration, [1.5] * 3, [1.0] * 3, voxels) == 1
 
 
 def test_label_check_pins_names_order_and_regions():
