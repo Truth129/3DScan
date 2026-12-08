@@ -686,7 +686,8 @@ def test_body_stats_needs_no_segmentation_and_reads_a_ct_or_an_mr(rig, monkeypat
     def status(case, revision_id, report_id="body_stats"):
         return http.get(f"/api/cases/{case}/revisions/{revision_id}/reports/{report_id}").json()["report"]
 
-    # Without monai, as on this test's server.
+    # Without monai, which an environment with the AI engines has, so hide it.
+    monkeypatch.setitem(sys.modules, "monai", None)
     assert status(case_id, image_id)["reason"] == "This server has no TotalSegmentator body stats"
     monkeypatch.setitem(sys.modules, "monai", types.ModuleType("monai"))
     sys.modules["monai"].__spec__ = ModuleSpec("monai", None)
