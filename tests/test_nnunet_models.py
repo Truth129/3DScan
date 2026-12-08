@@ -273,6 +273,9 @@ def test_region_export_keeps_region_order_across_export_threads():
 
 
 def test_export_threads_fit_a_quarter_of_free_memory(monkeypatch):
+    # The separate-z rule is nnU-Net's own, which CI does not install.
+    pytest.importorskip("nnunetv2.preprocessing.resampling.default_resampling")
+
     class Configuration:
         configuration = {
             "resampling_fn_probabilities": "resample_data_or_seg_to_shape",
