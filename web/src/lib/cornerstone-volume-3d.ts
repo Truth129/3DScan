@@ -624,9 +624,10 @@ export class CornerstoneVolume3D {
     });
   }
 
+  /** Ends a drag that a mode change or teardown interrupts before its mouseup. */
   private stopRotation() {
-    const tool = this.group?.getToolInstance(this.libs.tools.TrackballRotateTool.toolName) as Tools.TrackballRotateTool | undefined;
-    tool?.cleanUp?.();
+    // Its declared type is the base Viewport, which VolumeViewport3D does not satisfy in 5.28.1.
+    if (this.viewport) this.libs.core.utilities.endVolume3DInteraction(this.viewport as unknown as Parameters<typeof Core.utilities.endVolume3DInteraction>[0]);
   }
   private configurePreset() {
     this.presetStats = applyVTKVolumePreset(this.actor!, this.settings, {

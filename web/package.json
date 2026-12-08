@@ -14,8 +14,8 @@
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@cornerstonejs/core": "5.13.1",
-    "@cornerstonejs/tools": "5.13.1",
+    "@cornerstonejs/core": "5.28.1",
+    "@cornerstonejs/tools": "5.28.1",
     "@kitware/vtk.js": "36.4.1",
     "@lucide/vue": "1.63.0",
     "events": "3.3.0",

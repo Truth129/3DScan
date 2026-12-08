@@ -157,7 +157,9 @@ export class VTKVolumeLabels {
     this.mapper.modified();
     this.restore = () => {
       this.node.setLabelHooks(undefined);
-      openGL.ShaderReplacements = (openGL.ShaderReplacements ?? []).filter((entry: unknown) => !replacements.includes(entry as Replacement));
+      // Cornerstone swaps this OpenGL object at each 3D drag, so remove from the live one.
+      const live = this.mapper.getViewSpecificProperties().OpenGL;
+      if (live) live.ShaderReplacements = (live.ShaderReplacements ?? []).filter((entry: unknown) => !replacements.includes(entry as Replacement));
       this.mapper.modified();
     };
   }

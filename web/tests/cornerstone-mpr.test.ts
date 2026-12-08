@@ -35,6 +35,14 @@ const fake = vi.hoisted(() => {
     vtkOpenGLTexture = { releaseGraphicsResources: vi.fn(), delete: vi.fn() };
     invalidate = vi.fn();
     voxelManager: any;
+    imageData: any = { delete: vi.fn() };
+    // As Cornerstone 5.28: the texture store frees the texture when the volume is destroyed.
+    destroy() {
+      this.vtkOpenGLTexture.releaseGraphicsResources();
+      this.vtkOpenGLTexture.delete();
+      this.imageData.delete();
+      this.imageData = null;
+    }
     constructor(props: any) {
       Object.assign(this, props);
       this.volumeId = props.volumeId;
@@ -121,7 +129,10 @@ const fake = vi.hoisted(() => {
       getImage: (id: string) => images.get(id),
       getVolume: (id: string) => volumes.get(id),
       removeImageLoadObject: (id: string) => images.delete(id),
-      removeVolumeLoadObject: (id: string) => volumes.delete(id),
+      removeVolumeLoadObject: (id: string) => {
+        volumes.get(id)?.destroy();
+        volumes.delete(id);
+      },
     },
     utilities: { VoxelManager: { createImageVoxelManager: vi.fn(() => ({})) } },
     Enums: {

@@ -1169,10 +1169,11 @@ export class CornerstoneMPR {
     owned.released = true;
     this.staged.delete(owned);
     if (owned.volume) {
-      owned.volume.vtkOpenGLTexture.releaseGraphicsResources();
-      owned.volume.vtkOpenGLTexture.delete();
+      // Cornerstone's texture store owns the CT texture, so only Cornerstone frees it: through
+      // the cache, or, for a volume the cache refused, the volume's own teardown. A volume the
+      // cache already evicted has no image data left.
       if (this.libs.core.cache.getVolume(owned.id)) this.libs.core.cache.removeVolumeLoadObject(owned.id);
-      else owned.volume.imageData?.delete();
+      else if (owned.volume.imageData) owned.volume.destroy();
     }
     for (const id of owned.images) {
       imageRecords.delete(id);

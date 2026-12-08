@@ -579,6 +579,9 @@ second GPU copy of the CT.
   peeled into four depth-ordered layers, or two while the camera moves or memory is short, plus one
   weighted layer for faces beyond. The CT ray merges them by depth (`vtk-surface-layers.ts`), and
   opaque surfaces and the CT plane end it.
+- **Drags.** While a rotate, pan or zoom drag lasts, Cornerstone lowers the sample count and
+  render size to hold its target frame rate (its default); the frame after the drag is full
+  quality. See-through layers reuse their buffers for the smaller tile.
 - **Solid fallback.** Without WebGL 2 float targets, 13 texture units, the memory or a working
   merge, surfaces stay solid and the view says why. A failed merge holds until the viewer is
   rebuilt, and a tile size the memory refuses until the size changes.
@@ -607,7 +610,7 @@ second GPU copy of the CT.
   the coarsest voxel spacing or 1 mm, whichever is larger.
 
 Masking and colouring patch exact shader anchors through a factory local to one actor. That bridge
-checks the installed versions (Cornerstone3D 5.13.1, vtk.js 36.4.1) and throws on a mismatch.
+checks the installed versions (Cornerstone3D 5.28.1, vtk.js 36.4.1) and throws on a mismatch.
 [DEVELOPMENT.md](DEVELOPMENT.md) has the rules for shader changes.
 
 ### Three.js renderer

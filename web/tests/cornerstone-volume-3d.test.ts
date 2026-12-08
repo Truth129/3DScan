@@ -184,13 +184,13 @@ function setup() {
     setToolActive: vi.fn(),
     setToolDisabled: vi.fn(),
     removeViewports: vi.fn(),
-    getToolInstance: () => ({ cleanUp: rotationCleanup }),
   };
   const Tool = (name: string) => ({ toolName: name });
   fake.libs = {
     core: {
       getRenderingEngine: () => engine,
       cache: { getVolume: () => source },
+      utilities: { endVolume3DInteraction: rotationCleanup },
       eventTarget: new EventTarget(),
       Enums: { ViewportType: { VOLUME_3D: 'volume3d' }, Events: { CAMERA_MODIFIED: 'camera', IMAGE_RENDERED: 'rendered', WEBGL_CONTEXT_LOST: 'lost' } },
     },

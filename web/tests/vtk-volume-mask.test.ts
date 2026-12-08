@@ -341,6 +341,15 @@ describe('VTKVolumeMask ownership and fail-closed updates', () => {
     expect(fake.textures[0].releaseGraphicsResources).toHaveBeenCalledOnce();
     expect(fake.textures[0].delete).toHaveBeenCalledOnce();
   });
+  it('removes its replacements from the live OpenGL object that a Cornerstone 3D drag swapped in', async () => {
+    const { mask, properties, existing } = setup();
+    await mask.set(provider(), 'inside');
+    // Cornerstone 5.28 pins the ray sample count at each drag by replacing the object.
+    const pin = { shaderType: 'Fragment', originalValue: '//VTK::MaximumNumberOfSamples', replacementValue: '100' };
+    properties.OpenGL = { ...properties.OpenGL, ShaderReplacements: [...properties.OpenGL.ShaderReplacements, pin] };
+    mask.dispose();
+    expect(properties.OpenGL.ShaderReplacements).toEqual([existing, pin]);
+  });
   it('rejects foreign, exact-review, oversized, over-limit or unadmitted masks before any provider read', async () => {
     const { mask } = setup();
     for (const descriptor of [

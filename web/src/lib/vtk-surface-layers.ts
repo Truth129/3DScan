@@ -305,7 +305,9 @@ export class VTKSurfaceLayers {
     this.mapper.modified();
     this.restore = () => {
       this.node.setLayerHooks(undefined);
-      openGL.ShaderReplacements = (openGL.ShaderReplacements ?? []).filter(entry => !replacements.includes(entry as VTKShaderReplacement));
+      // Cornerstone swaps this OpenGL object at each 3D drag, so remove from the live one.
+      const live = this.mapper.getViewSpecificProperties().OpenGL;
+      if (live) live.ShaderReplacements = (live.ShaderReplacements ?? []).filter(entry => !replacements.includes(entry as VTKShaderReplacement));
       this.mapper.modified();
     };
   }
@@ -322,7 +324,10 @@ export class VTKSurfaceLayers {
       return;
     }
     const { usize, vsize } = renderer.getTiledSizeAndOrigin();
-    if (usize !== resources.width || vsize !== resources.height) {
+    // Cornerstone draws drag frames into a smaller tile at the origin. The layers read by pixel,
+    // so a smaller tile reuses the buffers rather than reallocating them every frame.
+    const dragTile = this.interacting && usize <= resources.width && vsize <= resources.height;
+    if (!dragTile && (usize !== resources.width || vsize !== resources.height)) {
       // Allocating belongs outside vtk's render; draw this frame solid and resize after it.
       this.resize = [usize, vsize];
       this.frame.solid = true;

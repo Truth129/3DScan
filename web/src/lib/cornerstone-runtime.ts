@@ -47,7 +47,13 @@ export async function cornerstoneLibraries(): Promise<Libraries> {
       const [core, tools] = await Promise.all([import('@cornerstonejs/core'), import('@cornerstonejs/tools')]);
       // Each engine owns one slice viewport. The default seven-context pool per
       // engine exhausts the browser limit when three CT planes and 3D coexist.
-      core.init({ rendering: { useCPURendering: false, preferSizeOverAccuracy: false, webGlContextCount: 1 }, debug: {} });
+      // Cornerstone's adaptive 3D drag quality stays at its default. Its fidelity badge is
+      // off because it covers the viewer's own menus.
+      core.init({
+        rendering: { useCPURendering: false, preferSizeOverAccuracy: false, webGlContextCount: 1 },
+        debug: {},
+        dangerouslyDisableFidelityIndicator: true,
+      });
       if (core.getShouldUseCPURendering()) throw new Error('Cornerstone requires WebGL. Check browser graphics support and retry.');
       tools.init();
       core.imageLoader.registerImageLoader('scan3d-frame', imageId => {

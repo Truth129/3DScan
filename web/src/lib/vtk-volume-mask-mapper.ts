@@ -66,7 +66,7 @@ interface NodeModel {
 }
 
 function extendMaskNode(publicAPI: object, nodeModel: object, initialValues: object) {
-  if (cornerstoneVersion !== '5.13.1' || vtkPackage.version !== '36.4.1')
+  if (cornerstoneVersion !== '5.28.1' || vtkPackage.version !== '36.4.1')
     throw new Error('The native volume mask mapper requires qualification for the installed Cornerstone/vtk.js versions.');
   vtkStreamingMapper.extend(publicAPI, nodeModel, initialValues);
   const node = publicAPI as VTKMaskMapperNode,
