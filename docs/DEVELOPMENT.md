@@ -17,7 +17,7 @@ These are the same checks CI runs.
 
 ```bash
 # Python
-.venv/bin/pytest -q
+.venv/bin/pytest -q              # one worker per core; -n 0 runs in one process
 .venv/bin/ruff check
 .venv/bin/ruff format --check
 

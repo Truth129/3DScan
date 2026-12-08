@@ -1,6 +1,14 @@
 """Suite-wide isolation from this machine's own configuration."""
 
+import os
+
 import pytest
+
+# Each pytest-xdist worker has a core, so it gets one BLAS thread: more oversubscribe the machine
+# and slow the suite by half. This runs before any test module imports NumPy.
+if "PYTEST_XDIST_WORKER" in os.environ:
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+        os.environ.setdefault(name, "1")
 
 
 @pytest.fixture(scope="session", autouse=True)

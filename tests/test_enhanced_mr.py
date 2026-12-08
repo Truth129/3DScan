@@ -167,7 +167,10 @@ def test_enhanced_mixed_or_ambiguous_headers_are_rejected_without_source_mutatio
     assert items[0][1] == before
 
 
-@pytest.mark.parametrize("marker,value", [("ConcatenationUID", generate_uid()), ("InConcatenationNumber", 1)])
+# Fixed IDs: the random UID would name the test differently in each pytest-xdist worker.
+@pytest.mark.parametrize(
+    "marker,value", [("ConcatenationUID", generate_uid()), ("InConcatenationNumber", 1)], ids=["ConcatenationUID", "InConcatenationNumber"]
+)
 def test_enhanced_partial_concatenations_remain_explicitly_unsupported(tmp_path, marker, value):
     path = write_enhanced_mr(tmp_path / "source.dcm")
     ds = pydicom.dcmread(path)
