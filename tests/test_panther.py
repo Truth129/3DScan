@@ -199,8 +199,8 @@ def test_the_shape_filter_is_recorded_and_the_mask_stays_whole(tmp_path, monkeyp
     mask = SHAPES[name][0] if name in SHAPES else np.zeros((60, 50, 40), bool)
     found, report = through_the_worker(tmp_path, monkeypatch, mask, np.diag([-0.8, 0.8, 2.5, 1.0]))
     assert np.array_equal(found, mask)
-    expected = {"distance": SHAPES[name][1] if name in SHAPES else None, "limit": 7.0, "upstream_would_delete": deletes}
-    assert report["shape_filter"] == pytest.approx(expected, rel=1e-5)
+    distance = pytest.approx(SHAPES[name][1], rel=1e-5) if name in SHAPES else None
+    assert report["shape_filter"] == {"distance": distance, "limit": 7.0, "upstream_would_delete": deletes}
 
 
 def test_neighbouring_and_single_voxel_candidates_stay_separate(tmp_path, monkeypatch):

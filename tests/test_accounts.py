@@ -363,8 +363,10 @@ def test_a_new_password_or_a_disabled_account_ends_every_session(rig):
 def test_the_session_route_keeps_its_limits_however_the_path_is_spelled(rig, path):
     secret = generated_password()
     malformed = rig.http.post(path, json={"username": "reader", "password": secret, "extra": secret})
-    assert malformed.status_code == 422 and malformed.json() == {"detail": "Invalid sign-in request."} and secret not in malformed.text
-    assert malformed.headers["cache-control"] == "no-store"
+    # Older Starlette versions match a route through a final newline. Since 1.11 that path is no route at all.
+    if not (path.endswith("%0A") and malformed.status_code == 404):
+        assert malformed.status_code == 422 and malformed.json() == {"detail": "Invalid sign-in request."}
+    assert secret not in malformed.text and malformed.headers["cache-control"] == "no-store"
     assert rig.http.post(path, json={"username": "reader", "password": "x" * 5000}).status_code == 413
     crafted = TestClient(rig.app, base_url=BASE, headers={"Host": "127.0.0.1:/elsewhere"})
     assert crafted.post(path, json={"username": "reader", "password": "x" * 5000}).status_code == 413
