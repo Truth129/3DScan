@@ -573,6 +573,10 @@ Cornerstone3D is the only 2D renderer, and it requires WebGL. An orthogonal sour
 a shared ImageVolume serving three orthographic viewports. Preview, sheared and over-budget sources
 use stack viewports fed by worker-resliced frames.
 
+Cornerstone's `setCamera` does not turn the planes that cut a slice out of the volume along with the
+camera. `CornerstoneMPR` sets them on every camera change, so a pane always draws the slice that its
+crosshair lines, probe, clicks and marks use.
+
 ### Native 3D: Cornerstone3D and vtk.js
 
 Full orthogonal CT defaults to a `VOLUME_3D` viewport in Cornerstone's rendering engine, using

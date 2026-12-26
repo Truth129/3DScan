@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CONSTANTS, VolumeViewport } from '@cornerstonejs/core';
+import vtkPlane from '@kitware/vtk.js/Common/DataModel/Plane';
+import vtkCamera from '@kitware/vtk.js/Rendering/Core/Camera';
 import type { GPUVolumeSource } from '../src/lib/gpu-volume-data';
 import type { VolumeDescriptor } from '../src/lib/ct-reslice';
 
@@ -117,6 +120,7 @@ const fake = vi.hoisted(() => {
     }
   }
   const core = {
+    CONSTANTS: { RENDERING_DEFAULTS: { MINIMUM_SLAB_THICKNESS: 0.05 } },
     ImageVolume,
     RenderingEngine,
     eventTarget,
@@ -139,7 +143,8 @@ const fake = vi.hoisted(() => {
       ViewportType: { ORTHOGRAPHIC: 'orthographic' },
       OrientationAxis: { AXIAL: 'axial', CORONAL: 'coronal', SAGITTAL: 'sagittal' },
       VOILUTFunctionType: { LINEAR_EXACT: 'LINEAR_EXACT' },
-      Events: { CAMERA_MODIFIED: 'camera', IMAGE_RENDERED: 'rendered', VOI_MODIFIED: 'voi', WEBGL_CONTEXT_LOST: 'lost' },
+      // The camera event keeps its real name, so Cornerstone's own setCamera reaches the listeners under test.
+      Events: { CAMERA_MODIFIED: 'CORNERSTONE_CAMERA_MODIFIED', IMAGE_RENDERED: 'rendered', VOI_MODIFIED: 'voi', WEBGL_CONTEXT_LOST: 'lost' },
       BlendModes: { COMPOSITE: 0, MAXIMUM_INTENSITY_BLEND: 1, MINIMUM_INTENSITY_BLEND: 2 },
     },
   };
@@ -566,5 +571,85 @@ describe('shared native Cornerstone MPR ownership', () => {
     expect([...fake.volumes.keys()]).toEqual(priorVolumes);
     expect(owner.stats().overlayIds).toEqual(['target']);
     expect(input.readSlab).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('slices of a turned camera', () => {
+  type Vector = [number, number, number];
+  const coronal = { focalPoint: [4, 3, 4] as Vector, position: [4, -97, 4] as Vector, viewUp: [0, 0, 1] as Vector };
+  /**
+   * A pane on Cornerstone's own setCamera, with a real camera and real clipping planes. A fake would
+   * only restate how we think Cornerstone moves the planes that cut a slice out of each volume.
+   */
+  function realPane(owner: CornerstoneMPR) {
+    const pane = fake.engines[0].getViewport(owner.viewportId('coronal')),
+      // Cornerstone's camera is vtk.js's plus an aspect ratio, and it does not export that class.
+      camera = { ...vtkCamera.newInstance({ parallelProjection: true }), getAspectRatio: () => undefined };
+    const volumes = [{ slabThickness: 12 }, {}].map((entry, index) => {
+      const planes = [vtkPlane.newInstance(), vtkPlane.newInstance()];
+      return {
+        ...entry,
+        uid: `volume-${index}`,
+        planes,
+        actor: { isA: (type: string) => type === 'vtkVolume', getMapper: () => ({ getClippingPlanes: () => planes }) },
+      };
+    });
+    delete pane.getCamera;
+    delete pane.setCamera;
+    Object.setPrototypeOf(pane, VolumeViewport.prototype);
+    Object.assign(pane, {
+      _actors: new Map(volumes.map(entry => [entry.uid, entry])),
+      getRenderer: () => ({ getActiveCamera: () => camera }),
+      getRotation: () => 0,
+    });
+    pane.setCamera(coronal);
+    return { pane, volumes };
+  }
+  /** Turn a point about the patient's long axis through `centre`, as the axial pane's handle does. */
+  function turn([x, y, z]: Vector, [cx, cy]: Vector, degrees: number): Vector {
+    const angle = (degrees * Math.PI) / 180,
+      [dx, dy] = [x - cx, y - cy];
+    return [cx + dx * Math.cos(angle) - dy * Math.sin(angle), cy + dx * Math.sin(angle) + dy * Math.cos(angle), z];
+  }
+  function expectSlicesFollow({ pane, volumes }: ReturnType<typeof realPane>) {
+    const { viewPlaneNormal, focalPoint } = pane.getCamera() as { viewPlaneNormal: Vector; focalPoint: Vector };
+    for (const { slabThickness = CONSTANTS.RENDERING_DEFAULTS.MINIMUM_SLAB_THICKNESS, planes } of volumes as Array<{
+      slabThickness?: number;
+      planes: vtkPlane[];
+    }>)
+      [1, -1].forEach((side, index) => {
+        planes[index].getNormal().forEach((value, axis) => expect(value).toBeCloseTo(side * viewPlaneNormal[axis], 9));
+        planes[index].getOrigin().forEach((value, axis) => expect(value).toBeCloseTo(focalPoint[axis] - side * slabThickness * viewPlaneNormal[axis], 9));
+      });
+  }
+
+  it.each<[string, Vector]>([
+    ['a crosshair away from its middle', [14, 9, 4]],
+    ['its own middle, where a click centred it', coronal.focalPoint],
+  ])('cuts the CT and every mask where the pane looks, at every step of a turn about %s', async (_, centre) => {
+    const owner = await create(),
+      real = realPane(owner);
+    fake.engines[0].render.mockClear();
+    real.pane.render.mockClear();
+    for (const step of [8, 8, 8]) {
+      const { focalPoint, position, viewUp } = real.pane.getCamera();
+      real.pane.setCamera({ focalPoint: turn(focalPoint, centre, step), position: turn(position, centre, step), viewUp });
+      expectSlicesFollow(real);
+    }
+    expect(real.pane.getCamera().viewPlaneNormal[0]).toBeCloseTo(Math.sin((24 * Math.PI) / 180), 9);
+    // Crosshairs already draws the panes it turns, so this must not ask for another frame.
+    expect(real.pane.render).not.toHaveBeenCalled();
+    expect(fake.engines[0].render).not.toHaveBeenCalled();
+  });
+
+  it('cuts them where the pane looks when a turned camera is put back, as a resize does', async () => {
+    const owner = await create(),
+      real = realPane(owner);
+    real.pane.setCamera({ focalPoint: coronal.focalPoint, position: turn(coronal.position, coronal.focalPoint, 24), viewUp: coronal.viewUp });
+    const turned = real.pane.getCamera();
+    real.pane.setCamera(coronal);
+    real.pane.setCamera(turned);
+    expect(real.pane.getCamera().viewPlaneNormal).toEqual(turned.viewPlaneNormal);
+    expectSlicesFollow(real);
   });
 });

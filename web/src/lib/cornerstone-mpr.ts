@@ -326,6 +326,9 @@ export class CornerstoneMPR {
       const camera = () => {
         if (!this.disposed) this.callbacks.camera?.(plane);
       };
+      const turned = () => {
+        if (!this.disposed) this.cutSlice(plane);
+      };
       const voi = (event: Event) => {
         if (this.disposed || this.applying) return;
         const { range, volumeId } = (event as CustomEvent<{ range?: { lower: number; upper: number }; volumeId?: string }>).detail;
@@ -352,11 +355,13 @@ export class CornerstoneMPR {
         this.setSlab(this.slabMode, this.slabMM);
         this.setPointRAS(this.pointRAS);
       };
+      element.addEventListener(core.Enums.Events.CAMERA_MODIFIED, turned);
       element.addEventListener(core.Enums.Events.CAMERA_MODIFIED, camera);
       element.addEventListener(core.Enums.Events.IMAGE_RENDERED, camera);
       element.addEventListener(core.Enums.Events.VOI_MODIFIED, voi);
       element.addEventListener(core.Enums.Events.ACTORS_CHANGED, actors);
       this.listeners.push(() => {
+        element.removeEventListener(core.Enums.Events.CAMERA_MODIFIED, turned);
         element.removeEventListener(core.Enums.Events.CAMERA_MODIFIED, camera);
         element.removeEventListener(core.Enums.Events.IMAGE_RENDERED, camera);
         element.removeEventListener(core.Enums.Events.VOI_MODIFIED, voi);
@@ -407,6 +412,26 @@ export class CornerstoneMPR {
     for (const element of Object.values(this.elements)) this.observer.observe(element);
   }
 
+  /**
+   * Cut a pane's slice out of the CT and its masks where its camera now looks. Cornerstone's
+   * setCamera turns the clipping planes to the direction from before the call, and leaves them alone
+   * when the camera turns about its own focal point. So a turned pane drew an older slice than the
+   * one its clicks, probe and lines used, until it next scrolled. This runs on every camera change,
+   * before the frame that draws it. Cornerstone's updateCameraClippingPlanesAndRange does the same,
+   * but also replaces the depth range it keeps for slices.
+   */
+  private cutSlice(plane: Plane) {
+    const viewport = this.viewport(plane),
+      { viewPlaneNormal, focalPoint } = viewport.getCamera(),
+      { MINIMUM_SLAB_THICKNESS } = this.libs.core.CONSTANTS.RENDERING_DEFAULTS;
+    for (const entry of viewport.getActors())
+      viewport.setOrientationOfClippingPlanes(
+        viewport.getClippingPlanesForActor(entry),
+        entry.slabThickness || MINIMUM_SLAB_THICKNESS,
+        viewPlaneNormal!,
+        focalPoint!,
+      );
+  }
   private patientOrientation(plane: Plane) {
     return {
       axial: this.libs.core.Enums.OrientationAxis.AXIAL,
