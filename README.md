@@ -18,8 +18,9 @@ other service.
 - **Import:** browser upload, `scan3d import`, an optional [Orthanc](docs/ORTHANC.md), or any
   [DICOMweb archive](docs/ARCHIVES.md). Static MRI is experimental and opt-in.
 - **Segmentation:** selected TotalSegmentator tasks on a GPU or the CPU, plus optional
-  MRSegmentator and two ImageCAS-X coronary models to compare beside them, FLAMeS for MS lesions
-  on FLAIR MRI, the Spinal Cord Toolbox models for the spinal cord and its MS lesions,
+  MRSegmentator and two ImageCAS-X coronary models to compare beside them, OpenPVHV for the liver's
+  portal and hepatic veins on portal venous phase CT, FLAMeS for MS lesions on FLAIR MRI, the Spinal
+  Cord Toolbox models for the spinal cord and its MS lesions,
   TotalSpineSeg for the vertebrae, discs, cord and canal on MRI of the spine, BreastDivider for
   the left and right breast on MRI, and the MAMA-MIA model for breast tumours on DCE MRI. With
   [a second GPU](docs/INSTALL.md#add-a-second-gpu), choose which one each AI job runs on.
@@ -95,6 +96,9 @@ AI models are separate downloads with their own terms, which you must accept you
 - **ImageCAS-X nnU-Net:** the weights are CC BY 4.0 on Zenodo, and the code is MIT.
 - **ImageCAS-X CAS-Net:** the weights are CC BY 4.0 on Zenodo. Its network code, adapted in
   `scan3d/cas_net.py`, is MIT; the original CAS-Net repository states no license.
+- **OpenPVHV:** the code and weights are Apache-2.0. It was trained on the Hepatic Vessel Map (HVM)
+  dataset, which is CC BY 4.0, and finds the liver with TotalSegmentator's 6 mm whole-body model, whose
+  weights are Apache-2.0.
 - **MAMA-MIA nnU-Net:** the weights are **CC BY-NC 4.0, which is noncommercial**.
 - **BreastDivider:** the weights are **CC BY-NC-SA 4.0, which is noncommercial**, and the code is
   Apache-2.0.

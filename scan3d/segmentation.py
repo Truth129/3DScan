@@ -44,6 +44,8 @@ _MODEL_BONES = {
     "mrsegmentator": {"spine", "sacrum", "left_hip", "right_hip", "left_femur", "right_femur"},
     "totalspineseg": {"sacrum", *(f"vertebrae_{region}{n}" for region, count in (("C", 7), ("T", 12), ("L", 6)) for n in range(1, count + 1))},
 }
+# These two run through each other, and the colours their names give are both a warm tan.
+_MODEL_COLORS = {("openpvhv", "portal_veins"): "#ad91d6", ("openpvhv", "hepatic_veins"): "#7ebbb7"}
 
 
 def _name_color(name):
@@ -84,7 +86,7 @@ def _legacy_appearance(name, task=None):
     """The grouping before anatomical groups. Every colour still follows it, so no colour moved, and it
     still groups the outputs of a run saved before then."""
     if task in nnunet_models.MODELS:
-        return nnunet_models.MODELS[task].name, BONE_COLOR if name in _MODEL_BONES.get(task, ()) else _name_color(name)
+        return nnunet_models.MODELS[task].name, BONE_COLOR if name in _MODEL_BONES.get(task, ()) else _MODEL_COLORS.get((task, name)) or _name_color(name)
     if "vein" in name or "vena" in name:
         return "Veins", "#4d82e8"
     if "arter" in name or "aorta" in name or name == "brachiocephalic_trunk":
@@ -277,8 +279,12 @@ def _nnunet_descriptor(model, inference_path=None):
         # Its network and inference are this repository's code, not a package's.
         descriptor["cas_net_sha256"] = _digest(Path(__file__).with_name("cas_net.py"))
     if model.crop:
-        # The crop box comes from this repository's port of sc-crop, run by onnxruntime.
         descriptor["crop_padding"] = model.crop_padding
+    if model.crop and nnunet_models.MODELS[model.crop].engine != "sc_crop":
+        # The liver's box comes from this repository's code around the pinned finder, whose files are above.
+        descriptor["liver_crop_sha256"] = _digest(Path(__file__).with_name("liver_crop.py"))
+    elif model.crop:
+        # The crop box comes from this repository's port of sc-crop, run by onnxruntime.
         descriptor["sc_crop_sha256"] = _digest(Path(__file__).with_name("sc_crop.py"))
         try:
             # The version the worker's interpreter imports, as inference_path.versions() reads.
@@ -735,6 +741,9 @@ def segment(
             record["native_report"] = report_path.name
             record["runtime_seconds"] = native.get("runtime_seconds")
             record["nnunetv2_version"] = native.get("nnunetv2_version")
+            if model and "crop" in native:
+                record["crop"] = native["crop"]
+                manifest["qc"] += native["warnings"]
             masks = {path.name[:-7]: path for path in sorted(task_dir.glob("*.nii.gz"))}
             if not masks:
                 raise RuntimeError(f"{engine} {task} produced no masks")
@@ -757,7 +766,10 @@ def segment(
                 if not _binary_nonempty(path, ct, affine):
                     stable_id = f"{task}:{name}"
                     manifest["empty_labels"].append(stable_id)
-                    manifest["qc"].append(f"Empty label omitted: {stable_id}; inspect scan coverage")
+                    if model and model.if_empty:
+                        manifest["qc"].append(f"{engine} marked no {name.replace('_', ' ')}. {model.if_empty}")
+                    else:
+                        manifest["qc"].append(f"Empty label omitted: {stable_id}; inspect scan coverage")
                     continue
                 group, color = _appearance(name, task)
                 structures.append(
@@ -769,8 +781,12 @@ def segment(
             record["mask_validation_seconds"] = round(time.monotonic() - validation_started, 3)
             save_manifest()
         if not structures:
-            # For a lesion model this is the answer on a scan without lesions, not a fault.
-            raise RuntimeError(f"{engine} marked nothing in this scan." if model else "No nonempty structures were found in the requested task outputs")
+            # For a lesion model this is the answer on a scan without lesions, not a fault. A model with if_empty says otherwise.
+            raise RuntimeError(
+                f"{engine} marked nothing in this scan. {model.if_empty}".rstrip()
+                if model
+                else "No nonempty structures were found in the requested task outputs"
+            )
         progress("Recording model checkpoint checksums")
         source_options = {"modality": modality} if modality != "CT" else {}
         if inference_path:

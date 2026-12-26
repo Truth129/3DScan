@@ -15,10 +15,12 @@ from pathlib import Path
 import tempfile
 import time
 
+import nibabel as nib
 from nibabel import orientations
 import numpy as np
 from scipy import ndimage as ndi
 
+from . import liver_crop
 from .imaging import _image, _save_mask
 from .nnunet_models import MODELS
 
@@ -183,8 +185,13 @@ def check_labels(model, labels, has_regions, regions_class_order):
         if model.vote:
             raise RuntimeError(f"{model.name} is region-based, which this worker does not vote on")
         return
-    named = sorted((value, name) for name, value in labels.items() if value)
     expected = model.dataset_labels or model.labels
+    if model.label_values:
+        # A helper with many labels, of which only these are read.
+        if [labels.get(name) for name in expected] != list(model.label_values):
+            raise RuntimeError(f"{model.name} labels do not match the pinned list")
+        return
+    named = sorted((value, name) for name, value in labels.items() if value)
     if tuple(name for _, name in named) != expected or [value for value, _ in named] != list(range(1, len(model.labels) + 1)):
         raise RuntimeError(f"{model.name} labels do not match the pinned list")
 
@@ -308,12 +315,30 @@ def run(model, model_folder, image, spacing, device, step=lambda _: None):
     return *predict(model, model_folder, image, spacing, device, step), None
 
 
+def liver_box(model, reference, affine, args, step):
+    """The box around the liver as slices, and the report's record of it (scan3d/liver_crop.py)."""
+    finder = MODELS[model.crop]
+    step("finding the liver")
+
+    def network(image, spacing):
+        return predict(finder, args.crop_folder, image, spacing, args.device, lambda text: step(f"finding the liver, {text}"))[0]
+
+    try:
+        bounds, volume, warnings = liver_crop.crop(reference, affine, model.crop_padding["all"], network, *finder.label_values)
+    except liver_crop.Unusable as error:
+        # Only this: PyTorch's out-of-memory error is a RuntimeError and keeps its own failure text.
+        args.report.write_text(json.dumps({"error": str(error)}))
+        raise SystemExit(1) from error
+    return tuple(slice(*limits) for limits in bounds), {"crop": {"model": finder.id, "liver_ml": round(volume, 1), "box": bounds}, "warnings": warnings}
+
+
 def one_pass(model, reference, affine, args, step):
-    """Labels on the reference grid, in the image's voxel order, and the PyTorch version."""
-    source, box = reference, ()
-    if model.crop:
-        if not args.crop_folder:
-            raise RuntimeError(f"{model.name} needs --crop-folder")
+    """Labels on the reference grid, in the image's voxel order, the PyTorch version, and the report's record of a liver crop."""
+    source, box, record = reference, (), {}
+    if model.crop and not args.crop_folder:
+        raise RuntimeError(f"{model.name} needs --crop-folder")
+    cord = model.crop and MODELS[model.crop].engine == "sc_crop"
+    if cord:
         from . import sc_crop  # Imports onnxruntime, which only this child may do.
 
         step("finding the spinal cord")
@@ -327,12 +352,19 @@ def one_pass(model, reference, affine, args, step):
         # which rounds a scaled image and, when it has negative values, leaves nnU-Net's nonzero crop no exact
         # zeros; these are the file's own values, so zero margins are still cropped.
         source = reference.slicer[box]
+    elif model.crop:
+        box, record = liver_box(model, reference, affine, args, step)
+        # Upstream saves its crop as whole Hounsfield units.
+        source = nib.Nifti1Image(np.asanyarray(reference.dataobj)[box].astype(np.int32), affine)
     image, spacing, back = model_input(source, affine, model.axes)
-    if model.crop:
+    if cord:
         # The toolbox writes the crop with a new affine, which resets the zooms to its column norms; the
         # file's own zooms survive only a crop at the origin of an image already in the model's axes.
         kept = not any(part.start for part in box) and np.array_equal(orientations.io_orientation(affine), orientations.axcodes2ornt(tuple(model.axes)))
         spacing = toolbox_spacing(reference.header.get_zooms()[2::-1] if kept else spacing)
+    elif model.crop:
+        # nnU-Net's reader takes the crop's spacing from its header, which holds float32.
+        spacing = [float(np.float32(size)) for size in spacing]
     if model.skull_strip:
         if not args.skull_strip_folder:
             raise RuntimeError(f"{model.name} needs --skull-strip-folder")
@@ -351,7 +383,7 @@ def one_pass(model, reference, affine, args, step):
         full[box] = native_labels(probability, back)
         _save_mask(full, reference, args.probability)
         del full, probability
-    return labels, torch_version
+    return labels, torch_version, record
 
 
 def two_passes(model, reference, args, step):
@@ -411,10 +443,11 @@ def main():
             os.replace(pending, args.progress)
 
     reference, affine = _image(args.image)
+    record = {}
     if model.step1:
         labels, torch_version = two_passes(model, reference, args, step)
     else:
-        labels, torch_version = one_pass(model, reference, affine, args, step)
+        labels, torch_version, record = one_pass(model, reference, affine, args, step)
     values = model.label_values or range(1, len(model.labels) + 1)
     for value, name in zip(values, model.labels):
         mask = largest_piece(labels == value, model.keep_largest)
@@ -428,6 +461,7 @@ def main():
         "nnunetv2_version": metadata.version("nnunetv2") if model.engine == "nnunet" else None,
         "runtime_seconds": round(time.monotonic() - started, 3),
         "classes": {str(value): name for value, name in zip(values, model.labels)},
+        **record,
     }
     args.report.write_text(json.dumps(report))
 

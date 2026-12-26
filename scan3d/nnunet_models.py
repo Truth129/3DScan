@@ -51,14 +51,15 @@ class NnunetModel:
     sign_in: bool = False
     # "nnunet" runs nnU-Net's predictor; "cas_net" runs ImageCAS-X's CAS-Net (scan3d/cas_net.py),
     # one network whose checkpoint is the only file and whose tile_step_size is its tile overlap.
-    # "sc_crop" is a helper another model crops to (scan3d/sc_crop.py), never a task of its own.
+    # "sc_crop" is a helper another model crops to (scan3d/sc_crop.py), never a task of its own. An nnU-Net
+    # helper finds the liver instead (scan3d/liver_crop.py), and labels names the one label read from it.
     # "voxtell" finds a described structure in AI assist (scan3d/voxtell_engine.py), and "text_encoder"
     # is its optional encoder for descriptions outside its phrase bank; neither is a Segment task.
     engine: str = "nnunet"
     # Several zips under url, by name, each with its SHA-256; each pinned file comes from the first zip holding it.
     archives: dict[str, str] = field(default_factory=dict)
     # A helper whose box around the anatomy the image is cropped to first, and the box's margins in mm by
-    # side; the model runs on the crop and its mask goes back into the full image.
+    # side, or for "all" of them; the model runs on the crop and its mask goes back into the full image.
     crop: str = ""
     crop_padding: dict[str, float] = field(default_factory=dict)
     # Off when upstream predicts without mirrored copies.
@@ -75,6 +76,8 @@ class NnunetModel:
     step1: str = ""
     # The value each label has in the model's output, when the values are not 1, 2, 3 and so on.
     label_values: tuple[int, ...] = ()
+    # What a reader is told of an empty mask, for a model of structures everyone has, where one is never an answer.
+    if_empty: str = ""
     # Shown in brackets after the model's outputs and in its task's label, when shorter than name.
     short_name: str = ""
 
@@ -524,6 +527,61 @@ MODELS = {
                 "dataset.json": "f3c5a51e14da2f8c4dc169c5471f4bbe287fc3c53b75696faf57f3852bdb6edc",
                 "plans.json": "42f771a42e3171bd97509336e3db61b787dd3271d98ef33fcbca3590d0e862fa",
                 "fold_0/checkpoint_best.pth": "35fe49c6a8f6b700c9cbb2110985f4ecccc74b74fca630c9c37e5c653578f84c",
+            },
+        ),
+        NnunetModel(
+            id="totalsegmentator_6mm",
+            name="TotalSegmentator 6 mm",
+            version="v2.0.0-weights",
+            label="Liver box (TotalSegmentator 6 mm)",
+            description="Finds the liver, so OpenPVHV sees only the liver and 20 mm around it.",
+            license="Code and weights Apache-2.0 (wasserth/TotalSegmentator)",
+            # A helper, so no modality offers it.
+            modalities=(),
+            # One of its 117 labels.
+            labels=("liver",),
+            label_values=(5,),
+            folds=(0,),
+            # TotalSegmentator's step for its whole-body models.
+            tile_step_size=0.8,
+            url="https://github.com/wasserth/TotalSegmentator/releases/download/v2.0.0-weights/Dataset298_TotalSegmentator_total_6mm_1559subj.zip",
+            archive_sha256="b1832acde46c0f76cc9aba599e49e986c21c94e522ade4d920602b227e9d6c63",
+            archive_folder="Dataset298_TotalSegmentator_total_6mm_1559subj/nnUNetTrainer_4000epochs_NoMirroring__nnUNetPlans__3d_fullres",
+            # nnU-Net's reader turned every image to RAS (scan3d/liver_crop.py does the same).
+            axes="RAS",
+            mirror=False,
+            files={
+                "dataset.json": "e804e08ad8912e3a6f541741c8c78799d75acbd3f4f3f18ff5f211bbd3da961a",
+                "plans.json": "bfd9ab6cfc0e094ced3aff7d7ad23e00e4d50376110b9fdfce0fbca5564c8ca8",
+                "fold_0/checkpoint_final.pth": "3489323a4b759506ab46b489eb78b72142f2143aea6e6d828604d754bd7a9270",
+            },
+        ),
+        NnunetModel(
+            id="openpvhv",
+            name="OpenPVHV",
+            version="zenodo-23619753",
+            label="Portal and hepatic veins (OpenPVHV)",
+            description="The portal veins and the hepatic veins of the liver as two separate masks, on portal venous phase CT only, from OpenPVHV, an nnU-Net trained on 224 scans from two hospitals. A 6 mm TotalSegmentator model finds the liver and crops to it first. The inferior vena cava is not marked, and thin outer branches can be missed. Outside those hospitals it was tested only on healthy liver donors, so tumours and cirrhosis are untested there. Research use only.",
+            license="Code and weights Apache-2.0 (Zenodo record 23619753); TotalSegmentator's 6 mm weights Apache-2.0",
+            modalities=("CT",),
+            labels=("portal_veins", "hepatic_veins"),
+            dataset_labels=("portal_vein", "hepatic_vein"),
+            folds=("all",),
+            tile_step_size=0.5,
+            url="https://zenodo.org/records/23619753/files/OpenPVHV_weights.zip",
+            archive_sha256="c775a4d054c553d0a40d3c3fff05942dc24561ac5698e8263c885cd31a914b1b",
+            archive_folder="Dataset950_HVM_PVHV/nnUNetTrainer__nnUNetPlansScratch__3d_fullres",
+            # nnU-Net's reader turned every image to RAS, and the model never mirrors, so this order decides
+            # which side of the liver it thinks it sees.
+            axes="RAS",
+            crop="totalsegmentator_6mm",
+            crop_padding={"all": 20.0},
+            mirror=False,
+            if_empty="This is a failure of the model, not a finding: it does not show that the veins are absent or blocked. Check that the scan is in the portal venous phase and shows the whole liver.",
+            files={
+                "dataset.json": "484d4019d4d5eb4d14e32279327766971748bad8f943b7c37b4c2d82ddab2b07",
+                "plans.json": "bb8e5b65c45774f2a5bd951e9f0c9c022fe30bb2e1c909114099ef1a17faaaa4",
+                "fold_all/checkpoint_final.pth": "ad977a08fde429a337b22cdfd54eb7bce87cf66c4e146688b4909740128f9ef5",
             },
         ),
         NnunetModel(

@@ -507,6 +507,9 @@ See [Choosing a path](#choosing-a-path).
 - A pinned nnU-Net model runs alone, with no crop or small-blob options, and needs its weights
   installed. Its structures match only that model's. `imagecasx_cas_net` is pinned the same way,
   though it is not an nnU-Net, and its run's source is also `nnunet_model`.
+- `openpvhv` fails with a sentence if it finds no liver, less than 100 mL of one, or no veins. It adds a
+  `qc` line for a liver within 9 mm of the edge of the scan, one under 600 mL, and either vein's mask if
+  empty.
 - `vertebrae_pp` and `vertebrae_pp_refined` mark vertebral bodies, named `Vertebral body L1
   (TotalSegmentator)`. They match only each other's outputs, so a body stays beside Whole body's
   whole vertebra of the same level.

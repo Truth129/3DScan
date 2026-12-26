@@ -221,6 +221,24 @@ imagecasx_cas_net`. Its segment is **Coronary arteries (CAS-Net)**. It runs as o
 network at 0.5 mm, so a large non-cardiac CT still needs a lot of memory and time, and pieces smaller
 than 100 voxels are removed in the same way. The job shows which of its four mirrored passes it is on.
 
+**Portal and hepatic veins (OpenPVHV)** marks the liver's portal veins and hepatic veins as two
+separate segments, **Portal veins (OpenPVHV)** and **Hepatic veins (OpenPVHV)**, on CT in the portal
+venous phase only. It is for research use only. Install it with
+`scripts/download_segmentation_model.py openpvhv`, which also installs the TotalSegmentator 6 mm model
+that finds the liver. OpenPVHV runs on that liver and 20 mm around it. Every run finds the liver in the
+scan again, so a liver segment already in the case, edited or not, changes nothing.
+
+- **The run fails and says why** if it finds no liver, finds less than 100 mL of one, or marks no veins
+  at all. A very fatty liver can be missed; this happened in one of the authors' 56 test scans.
+- **A QC message warns you** if the liver comes within 9 mm of the edge of the scan, if less than 600 mL
+  of liver was found, or if one of the two segments is empty. These limits are 3DScan's own.
+- **None of these shows that a vein is absent or blocked.** Nor does a gap in a segment.
+- **Not marked:** the inferior vena cava. Thin outer branches can be missed.
+- **How far it was tested:** it was trained on 224 scans from two hospitals. Outside them it was tested
+  only on 40 scans of healthy liver donors, where its mean centreline Dice was 0.72 to 0.73 for the
+  portal veins and 0.66 to 0.73 for the hepatic veins. Tumours and cirrhosis are untested there. Other
+  contrast phases, children and livers after surgery are untested anywhere.
+
 **MS lesions (FLAMeS)** marks multiple sclerosis white-matter lesions on a FLAIR series. Install it
 with `scripts/download_segmentation_model.py flames_ms_lesions`, which also installs HD-BET. HD-BET
 removes the skull first, because FLAMeS was trained on images without one; **Brain (HD-BET)** shows

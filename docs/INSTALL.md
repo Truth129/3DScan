@@ -299,6 +299,15 @@ same 1.6 GB archive and keeps 27 MB; `--archive FILE` reuses an archive you alre
 .venv/bin/python scripts/download_segmentation_model.py imagecasx_cas_net
 ```
 
+**OpenPVHV** is an optional model for the liver's portal and hepatic veins on portal venous phase CT.
+It also installs TotalSegmentator's 6 mm whole-body model, which finds the liver first. This is a
+pinned copy of its own, apart from the weights TotalSegmentator downloads for itself. Together they
+download 364 MB and keep 412 MB:
+
+```bash
+.venv/bin/python scripts/download_segmentation_model.py openpvhv
+```
+
 **FLAMeS** is an optional MS lesion model for FLAIR MRI. It also installs **HD-BET**, which removes
 the skull first. Together they download 2.5 GB and keep 1.4 GB:
 

@@ -416,7 +416,8 @@ def test_every_pinned_model_lists_its_own_checkpoint_for_each_fold():
         if model.engine == "sc_crop":
             assert set(model.files) == {"det_model.onnx", "cls_model.onnx"} and not model.modalities
             continue
-        assert not model.crop or nnunet_models.MODELS[model.crop].engine == "sc_crop"
+        # sc-crop finds the cord; the nnU-Net finder's one pinned label is the liver (tests/test_openpvhv.py).
+        assert not model.crop or nnunet_models.MODELS[model.crop].engine == "sc_crop" or nnunet_models.MODELS[model.crop].labels == ("liver",)
         if model.engine == "cas_net":
             assert set(model.files) == {model.checkpoint} and not model.folds and not model.skull_strip
             assert "cas_net_sha256" in segmentation._nnunet_descriptor(model)

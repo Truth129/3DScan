@@ -51,6 +51,7 @@ viewer rather than replacing one.
 | `scan3d/segmentation*.py`                                               | TotalSegmentator runs, task catalog, result merging     |
 | `scan3d/nnunet_models.py`, `nnunet_worker.py`, `cas_net.py`             | Pinned nnU-Net models, CAS-Net and their worker         |
 | `scan3d/sc_crop.py`                                                     | Spinal cord box for the Spinal Cord Toolbox models      |
+| `scan3d/liver_crop.py`                                                  | Liver box for OpenPVHV                                  |
 | `scan3d/totalspineseg.py`                                               | TotalSpineSeg's grids and disc and vertebra numbering   |
 | `scan3d/review.py`, `relationships.py`, `direct_edit.py`, `scissors.py` | Correction sessions and deterministic edits             |
 | `scan3d/interactive*.py`                                                | nnInteractive engine, worker, batching, prompts         |
@@ -173,6 +174,13 @@ record is committed only after its files are complete. Records store absolute pa
   Toolbox lesion model runs on the box the sc-crop detector finds around the cord, keeps the voxels
   at least three of its five folds mark, and puts the mask back into the full image. The detector
   runs in the worker on the CPU through onnxruntime.
+  OpenPVHV crops to the liver instead. As upstream does, a pinned TotalSegmentator model marks the
+  liver on the scan resampled to 6 mm, and the box around it grows by 20 mm. The liver never comes from
+  the case's own segments, which a person can edit. It follows from the scan, both models' files and
+  `liver_crop.py`, whose hashes are all in the result's identity, so no edit can make a cached result
+  stale. The run's manifest keeps the box and the liver's volume in its task's `crop`. Every liver has
+  these veins, so a run that marks neither fails, and one empty mask adds a QC message that this does
+  not show the veins are absent or blocked.
   A pinned model can also run in two passes on its own grid: TotalSpineSeg resamples the scan to
   1 mm, runs a first network, numbers its discs, gives every second disc to a second network as a
   second channel, numbers the vertebrae from the discs, and returns the labels to the scan's grid

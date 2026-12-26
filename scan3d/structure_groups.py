@@ -73,7 +73,7 @@ TASK_GROUPS = {
     **dict.fromkeys(("heartchambers_highres", "aortic_sinuses", "aorta_annulus", "pulmonary_artery_landmarks"), "Heart"),
     "pleural_pericard_effusion": "Chest organs",
     **dict.fromkeys(
-        ("liver_vessels", "liver_lesions", "liver_lesions_mr", "liver_segments", "liver_segments_mr", "kidney_cysts"),
+        ("liver_vessels", "openpvhv", "liver_lesions", "liver_lesions_mr", "liver_segments", "liver_segments_mr", "kidney_cysts"),
         "Abdominal organs",
     ),
     **dict.fromkeys(
