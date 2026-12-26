@@ -22,7 +22,8 @@ other service.
   portal and hepatic veins on portal venous phase CT, FLAMeS for MS lesions on FLAIR MRI, the Spinal
   Cord Toolbox models for the spinal cord and its MS lesions,
   TotalSpineSeg for the vertebrae, discs, cord and canal on MRI of the spine, BreastDivider for
-  the left and right breast on MRI, and the MAMA-MIA model for breast tumours on DCE MRI. With
+  the left and right breast on MRI, the MAMA-MIA model for breast tumours on DCE MRI, and PANTHER
+  for lesion candidates anywhere on a CT. With
   [a second GPU](docs/INSTALL.md#add-a-second-gpu), choose which one each AI job runs on.
 - **Corrections:** nnInteractive prompts, a structure found from a description in words with
   VoxTell, direct mask edits, scissors and recipes, with exact undo.
@@ -100,6 +101,9 @@ AI models are separate downloads with their own terms, which you must accept you
   dataset, which is CC BY 4.0, and finds the liver with TotalSegmentator's 6 mm whole-body model, whose
   weights are Apache-2.0.
 - **MAMA-MIA nnU-Net:** the weights are **CC BY-NC 4.0, which is noncommercial**.
+- **PANTHER:** treat it as **noncommercial**. The weights and code are marked Apache-2.0, but were
+  trained on the FLARE pan-cancer CT data, which is CC BY-NC 4.0. Its shape filter's arithmetic is
+  adapted in `scan3d/panther.py`.
 - **BreastDivider:** the weights are **CC BY-NC-SA 4.0, which is noncommercial**, and the code is
   Apache-2.0.
 - **FLAMeS and HD-BET:** the weights are **CC BY-NC 4.0, which is noncommercial**. HD-BET's code

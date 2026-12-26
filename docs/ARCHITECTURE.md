@@ -185,6 +185,10 @@ record is committed only after its files are complete. Records store absolute pa
   1 mm, runs a first network, numbers its discs, gives every second disc to a second network as a
   second channel, numbers the vertebrae from the discs, and returns the labels to the scan's grid
   with the full affine.
+  PANTHER's mask is its network's own, with no piece merged, smoothed or dropped, so each candidate
+  is a connected piece on the scan's grid. What its shape filter would have said is in the run's
+  `inference.json`, as the task's `shape_filter` (`distance`, `limit`, `upstream_would_delete`).
+  Nothing reads it.
 
 Other tables:
 

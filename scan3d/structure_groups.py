@@ -52,7 +52,8 @@ _NAME_GROUPS = (
 # are abdominal organs.
 TASK_GROUPS = {
     **dict.fromkeys(("total", "total_v3", "total_mr", "mrsegmentator"), "Whole body"),
-    **dict.fromkeys(("body", "body_mr", "trunk_cavities"), "Body"),
+    # PANTHER searches the whole body and names no organ, so its candidates sit under none.
+    **dict.fromkeys(("body", "body_mr", "trunk_cavities", "panther_lesion_candidates"), "Body"),
     **dict.fromkeys(
         (
             "vertebrae_body",

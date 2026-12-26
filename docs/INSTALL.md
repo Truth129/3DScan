@@ -367,6 +367,13 @@ Synapse sign-in, so download `full_image_dce_mri_tumor_segmentation.zip` (1.2 GB
 .venv/bin/python scripts/download_segmentation_model.py mamamia_breast_tumour --archive full_image_dce_mri_tumor_segmentation.zip
 ```
 
+**PANTHER** is an optional CT model that marks lesion candidates anywhere in the body. It is for
+noncommercial use and needs about 1.2 GB:
+
+```bash
+.venv/bin/python scripts/download_segmentation_model.py panther_lesion_candidates
+```
+
 The weights go to `.runtime/segmentation-models/`. Every file is checked against a pinned SHA-256
 when it is downloaded and before each run, and a checkpoint that asks to run code is refused even
 then. Requests never download them.

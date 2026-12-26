@@ -59,6 +59,7 @@ docker compose exec scan3d python scripts/download_segmentation_model.py sct_cor
 docker compose exec scan3d python scripts/download_segmentation_model.py sct_spinal_cord
 docker compose exec scan3d python scripts/download_segmentation_model.py totalspineseg
 docker compose exec scan3d python scripts/download_segmentation_model.py breastdivider
+docker compose exec scan3d python scripts/download_segmentation_model.py panther_lesion_candidates
 docker compose exec scan3d python scripts/download_segmentation_model.py voxtell
 docker compose exec scan3d python scripts/download_segmentation_model.py qwen3_embedding_4b
 ```

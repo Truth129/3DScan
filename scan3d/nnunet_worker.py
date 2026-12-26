@@ -20,29 +20,40 @@ from nibabel import orientations
 import numpy as np
 from scipy import ndimage as ndi
 
-from . import liver_crop
+from . import liver_crop, panther
 from .imaging import _image, _save_mask
 from .nnunet_models import MODELS
 
 
-def model_input(image, affine, axes="LPS"):
+def model_input(image, affine, axes="LPS", lengths=None):
     """The voxels as nnU-Net was trained on them, with the transform that undoes this.
 
     The models read images with SimpleITK, which gives a z, y, x array of the training
     files' voxel axes. Axes are only reordered and flipped, so an oblique grid keeps every
-    voxel value.
+    voxel value. lengths are the file's voxel sizes, when not simply the affine's.
     """
     model_axes = orientations.axcodes2ornt(tuple(axes))
     native = orientations.io_orientation(affine)
     forward = orientations.ornt_transform(native, model_axes)
     values = orientations.apply_orientation(np.asarray(image.dataobj, dtype=np.float32), forward)
     spacing = np.empty(3)
-    spacing[forward[:, 0].astype(int)] = np.linalg.norm(affine[:3, :3], axis=0)
+    spacing[forward[:, 0].astype(int)] = np.linalg.norm(affine[:3, :3], axis=0) if lengths is None else lengths
     return values.transpose(2, 1, 0)[np.newaxis], spacing[::-1].tolist(), orientations.ornt_transform(model_axes, native)
 
 
 def native_labels(labels, back):
     return orientations.apply_orientation(labels.transpose(2, 1, 0), back)
+
+
+def header_lengths(image, affine):
+    """The voxel sizes SimpleITK reads: the header's, unless they are not the affine's to within rounding, as in other units.
+
+    nnU-Net rounds its grid at exact halves, which a 2 mm model meets on every other 2.5 mm series, so on
+    an oblique scan the affine's last digits can move the grid by a slice from upstream's.
+    """
+    exact = np.linalg.norm(affine[:3, :3], axis=0)
+    stored = np.asarray(image.header.get_zooms()[:3], dtype=np.float64)
+    return stored if np.allclose(stored, exact, rtol=1e-3, atol=0) else exact
 
 
 def toolbox_spacing(zooms):
@@ -356,7 +367,7 @@ def one_pass(model, reference, affine, args, step):
         box, record = liver_box(model, reference, affine, args, step)
         # Upstream saves its crop as whole Hounsfield units.
         source = nib.Nifti1Image(np.asanyarray(reference.dataobj)[box].astype(np.int32), affine)
-    image, spacing, back = model_input(source, affine, model.axes)
+    image, spacing, back = model_input(source, affine, model.axes, header_lengths(source, affine) if model.header_spacing else None)
     if cord:
         # The toolbox writes the crop with a new affine, which resets the zooms to its column norms; the
         # file's own zooms survive only a crop at the origin of an image already in the model's axes.
@@ -450,8 +461,8 @@ def main():
         labels, torch_version, record = one_pass(model, reference, affine, args, step)
     values = model.label_values or range(1, len(model.labels) + 1)
     for value, name in zip(values, model.labels):
-        mask = largest_piece(labels == value, model.keep_largest)
-        _save_mask(without_small_pieces(mask, model.smallest_piece), reference, args.output / f"{name}.nii.gz")
+        mask = without_small_pieces(largest_piece(labels == value, model.keep_largest), model.smallest_piece)
+        _save_mask(mask, reference, args.output / f"{name}.nii.gz")
     report = {
         "device": "cpu" if args.device == "cpu" else "gpu",
         "fast": False,
@@ -463,6 +474,9 @@ def main():
         "classes": {str(value): name for value, name in zip(values, model.labels)},
         **record,
     }
+    if model.shape_filter:
+        # Upstream deletes the mask when this says so. Here it is already saved whole, and this is only recorded.
+        report["shape_filter"] = panther.shape_filter(mask, np.linalg.norm(affine[:3, :3], axis=0))
     args.report.write_text(json.dumps(report))
 
 

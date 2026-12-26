@@ -235,6 +235,42 @@ def _model_configurations(options: dict) -> list[tuple[str, dict]]:
     return configurations
 
 
+def _weights_dir():
+    """Where TotalSegmentator keeps the model files it has downloaded."""
+    if os.environ.get("TOTALSEG_WEIGHTS_PATH"):
+        return Path(os.environ["TOTALSEG_WEIGHTS_PATH"]).expanduser()
+    home = Path(os.environ.get("TOTALSEG_HOME_DIR", str(Path.home() / ".totalsegmentator")))
+    return home / "nnunet" / "results"
+
+
+def _dataset_files(base, config, dataset_id):
+    """One dataset's folds and the files a run needs, or no files without exactly one folder for it."""
+    folds = config["folds"]
+    datasets = [p for p in base.glob(f"Dataset{dataset_id:03d}*") if p.is_dir() and p.name.split("_", 1)[0] == f"Dataset{dataset_id:03d}"]
+    if len(datasets) != 1:
+        return folds, []
+    folder = datasets[0] / f"{config['trainer']}__{config['plans']}__{config['model']}"
+    if folds is None:
+        # nnU-Net auto-detects numeric fold directories when unset.
+        folds = sorted(int(p.name[5:]) for p in folder.glob("fold_*") if p.is_dir() and p.name[5:].isdigit())
+    return folds, [folder / "plans.json", folder / "dataset.json", *(folder / f"fold_{fold}" / "checkpoint_final.pth" for fold in folds)]
+
+
+def task_installed(task: str, *, modality: str = "CT") -> bool:
+    """Whether every model file a TotalSegmentator task runs with is here already, by presence only.
+
+    TotalSegmentator downloads what is missing when a task runs, so a caller that must not download
+    asks this first.
+    """
+    base = _weights_dir()
+    for _, config in _model_configurations(normalize_options("chest_abdomen", {"tasks": [task]}, modality=modality)):
+        for dataset_id in config["task_id"] if isinstance(config["task_id"], list) else [config["task_id"]]:
+            folds, required = _dataset_files(base, config, dataset_id)
+            if not folds or not required or not all(path.is_file() for path in required):
+                return False
+    return True
+
+
 def _pinned_files(part):
     """One model folder's files, and whether every pinned file is there and matches."""
     directory = nnunet_models.model_dir(part)
@@ -270,6 +306,9 @@ def _nnunet_descriptor(model, inference_path=None):
         "files": files,
         "complete": matches,
     }
+    if model.header_spacing:
+        # It can move the network's grid, and is set in the registry, which no hash here covers.
+        descriptor["header_spacing"] = True
     if model.keep_largest:
         descriptor["keep_largest"] = True
     if model.step1:
@@ -321,11 +360,7 @@ def model_fingerprint(profile: str, options: dict | None = None, *, modality: st
                 versions[package] = metadata.version(package)
             except metadata.PackageNotFoundError:
                 versions[package] = "unavailable"
-    if os.environ.get("TOTALSEG_WEIGHTS_PATH"):
-        base = Path(os.environ["TOTALSEG_WEIGHTS_PATH"]).expanduser()
-    else:
-        home = Path(os.environ.get("TOTALSEG_HOME_DIR", str(Path.home() / ".totalsegmentator")))
-        base = home / "nnunet" / "results"
+    base = _weights_dir()
     configurations = _model_configurations(options)
     models = []
     for task, config in configurations:
@@ -344,16 +379,9 @@ def model_fingerprint(profile: str, options: dict | None = None, *, modality: st
                 "resample_mm": config.get("resample"),
                 "files": [],
             }
-            datasets = [p for p in base.glob(f"Dataset{dataset_id:03d}*") if p.is_dir() and p.name.split("_", 1)[0] == f"Dataset{dataset_id:03d}"]
-            if len(datasets) == 1:
-                folder = datasets[0] / f"{config['trainer']}__{config['plans']}__{config['model']}"
-                folds = config["folds"]
-                if folds is None:
-                    # nnU-Net auto-detects numeric fold directories when unset.
-                    folds = sorted(int(p.name[5:]) for p in folder.glob("fold_*") if p.is_dir() and p.name[5:].isdigit())
-                    descriptor["folds"] = folds
-                required = [folder / "plans.json", folder / "dataset.json"]
-                required += [folder / f"fold_{fold}" / "checkpoint_final.pth" for fold in folds]
+            folds, required = _dataset_files(base, config, dataset_id)
+            if required:
+                descriptor["folds"] = folds
                 for path in required:
                     if not path.is_file():
                         continue
@@ -545,8 +573,18 @@ def _failure_cause(returncode, log_path):
 
 
 def segment(
-    ct_path: Path, output_dir: Path, profile: str, progress, cancelled, options: dict | None = None, *, modality: str = "CT", inference_path=None
+    ct_path: Path,
+    output_dir: Path,
+    profile: str,
+    progress,
+    cancelled,
+    options: dict | None = None,
+    *,
+    modality: str = "CT",
+    inference_path=None,
+    allow_empty: bool = False,
 ) -> list[dict]:
+    """The nonempty masks of the selected tasks. With `allow_empty`, a run that marked nothing is a result too."""
     legacy_options = options is None
     options = normalize_options(profile, options, modality=modality)
     ct_path = Path(ct_path).resolve()
@@ -744,6 +782,8 @@ def segment(
             if model and "crop" in native:
                 record["crop"] = native["crop"]
                 manifest["qc"] += native["warnings"]
+            if "shape_filter" in native:
+                record["shape_filter"] = native["shape_filter"]
             masks = {path.name[:-7]: path for path in sorted(task_dir.glob("*.nii.gz"))}
             if not masks:
                 raise RuntimeError(f"{engine} {task} produced no masks")
@@ -780,7 +820,7 @@ def segment(
                     structures[-1]["probability_file"] = str(probability_path)
             record["mask_validation_seconds"] = round(time.monotonic() - validation_started, 3)
             save_manifest()
-        if not structures:
+        if not structures and not allow_empty:
             # For a lesion model this is the answer on a scan without lesions, not a fault. A model with if_empty says otherwise.
             raise RuntimeError(
                 f"{engine} marked nothing in this scan. {model.if_empty}".rstrip()

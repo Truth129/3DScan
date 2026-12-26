@@ -285,6 +285,20 @@ weights need a free Synapse sign-in. The segment is **Breast tumour (MAMA-MIA nn
 trained on 1,506 cases and scored Dice 0.69 on 516 exams from three unseen centres. In a fifth of
 its own test cases it also marked tissue well away from the tumour, so check what it outlines.
 
+**Lesion candidates (PANTHER)** marks possible lesions anywhere on a CT, for research and
+noncommercial use. Install it with `scripts/download_segmentation_model.py
+panther_lesion_candidates`. It works at 2.0 × 1.5 × 1.5 mm and gives one segment, **Lesion candidates
+(PANTHER)** under **Body**, without organ or type. It marked something on about 70% of 172 healthy
+scans in its authors' own test, and no external validation was found.
+
+- Everything the model marks is kept. PANTHER's own shape filter, which can delete the whole mask, is
+  not applied; what it would have said is recorded with the run.
+- Each candidate is a separate piece of the segment. In the **Refine** tab, **Remove component at
+  seed** drops one, and **Keep component at seed** keeps only one, each as a new revision. The last
+  piece can only be erased in **Direct edit**.
+- In **AI assist** the whole segment is the starting mask, so a mark on one candidate can change the
+  others. To outline one alone, use **+ Add segment** and mark it there.
+
 ### TotalSegmentator license
 
 Tasks that need a license show **· license required**. Under **Segment CT…**, expand

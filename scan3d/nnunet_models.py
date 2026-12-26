@@ -80,6 +80,10 @@ class NnunetModel:
     if_empty: str = ""
     # Shown in brackets after the model's outputs and in its task's label, when shorter than name.
     short_name: str = ""
+    # Give the network the voxel sizes in the file's header, as SimpleITK does, not the affine's.
+    header_spacing: bool = False
+    # Record what PANTHER's own shape filter would say of the mask (scan3d/panther.py). Nothing acts on it.
+    shape_filter: bool = False
 
     @property
     def display_name(self) -> str:
@@ -402,6 +406,39 @@ MODELS = {
                 "fold_2/checkpoint_final.pth": "197473a0ffaa43069a389305edef787adbde20939d48bfd4d5eb2f72560b538e",
                 "fold_3/checkpoint_final.pth": "1e8eae1ad1ceaeb9cb374f3e2214473696feb84f1ffa0e7cb3454f5b26515b2a",
                 "fold_4/checkpoint_final.pth": "24d8308c1e44d849b39983f4e059221abf8ffbecc85c76fcef91b11ceb8ac445",
+            },
+        ),
+        NnunetModel(
+            id="panther_lesion_candidates",
+            name="PANTHER",
+            version="hf-6fdd848",
+            label="Lesion candidates (PANTHER)",
+            description="Lesion candidates anywhere on a CT, as one segment without organ or type. Research use only, non-commercial. It marked something on about 70% of healthy scans in its authors' own test, and no external validation was found.",
+            license="Non-commercial: the weights and code are marked Apache-2.0 (Hugging Face jehb4ik/PANTHER-FLARE2026), but were trained on FLARE pan-cancer data under CC BY-NC 4.0",
+            modalities=("CT",),
+            labels=("lesion_candidates",),
+            dataset_labels=("lesion",),
+            folds=(0, 1, 2, 3, 4),
+            tile_step_size=0.7,
+            url="https://huggingface.co/jehb4ik/PANTHER-FLARE2026/resolve/6fdd8480c46bd7b31b037baab0bb357f7716beb6/",
+            archive_sha256="",
+            # Upstream reads each file in its own voxel order and trained with mirroring on all three axes, so
+            # only the axis order matters. This is dcm2niix's order for an axial series.
+            axes="LAS",
+            mirror=False,
+            # The checkpoints' own trainer only changes the epoch count and learning rate, and is code, so it
+            # is never fetched or run.
+            trainer="nnUNetTrainer",
+            header_spacing=True,
+            shape_filter=True,
+            files={
+                "dataset.json": "d4378473a4caa6e873673ce3e61021eec277081032b199dbbd4e776e12e0db6d",
+                "plans.json": "c77e6e9f871c7048ac802d18799e23147ca2994ba1561e82a81fd36273fdcb25",
+                "fold_0/checkpoint_final.pth": "ff1933d21ab5166ad5266663acd985ef995bf0210c049bd6e30da421caa51e04",
+                "fold_1/checkpoint_final.pth": "99793e41969868e90796ddd501d4e85384e025437c7fd051eb25aa8334fbd913",
+                "fold_2/checkpoint_final.pth": "df43ebc9bd2d60a27c23ef0ee683202dd97720181a0e6c2e4db30efb15f5163c",
+                "fold_3/checkpoint_final.pth": "0c845aa37a0a48a623069087defe4d0d21ebbff6e32ccf0943fa1b4c52b06818",
+                "fold_4/checkpoint_final.pth": "4c2980c829a194bfa52384b40b6179528ba3f5dae92eabbf81156c9a36ffde26",
             },
         ),
         NnunetModel(
