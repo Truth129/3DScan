@@ -220,7 +220,6 @@ def run_import(service, job):
         acquisition=parent.get("acquisition"),
         job=job,
         operation={"type": "dicom_seg_import", "code_sha256": code_fingerprint(), "input_sha256": sorted(entry["sha256"] for entry in payload["files"])},
-        extra_qc=service._inherited_qc(parent),
     )
     _verify(service, job)
     return result

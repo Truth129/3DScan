@@ -1104,7 +1104,7 @@ def public_revision(record):
     from .image_assets import reference_image, public_image_asset, bind_structures
 
     asset = reference_image(record) if all(key in record for key in ("case_id", "ct_file", "geometry")) else None
-    result = {k: v for k, v in record.items() if k not in ("ct_file", "directory", "inference_manifest", "image_asset")}
+    result = {k: v for k, v in record.items() if k not in ("ct_file", "directory", "inference_manifest", "image_asset", "run_warnings")}
     if asset is not None:
         result["reference_image_id"] = asset["id"]
         result["image_asset"] = public_image_asset(asset)

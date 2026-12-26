@@ -190,7 +190,9 @@ them.
 
 Each run creates a revision that replaces that task's results **and** any segments with matching
 anatomical names, including manual corrections. Matching ignores capitalization, underscores and
-whitespace. Other segments are kept, and the earlier revision stays in **Revision history**.
+whitespace. Other segments are kept, and the earlier revision stays in **Revision history**. The review
+status menu in the top bar lists the checks and warnings behind the segments on screen, from every run
+that made one of them.
 
 A task's weights download on its first run. AI jobs run one at a time across all GPUs, on the device
 set by `SCAN3D_DEVICE` unless you [choose another GPU](#choose-a-gpu), and a CPU is much slower.
@@ -554,8 +556,8 @@ segment or loops of a folded tube, and an Exclude on a large leak can remove muc
 - A mark after **↶ Undo** continues from the last whole **Run AI** before it, and reruns marks of a
   run the Undo went inside, which can move voxels you already checked.
 - After an update that changes the AI model, an open draft keeps its result until the next **Run AI**,
-  which repeats its earlier runs with the new model. A warning on that result counts the voxels that
-  moved. Saved revisions never change.
+  which repeats its earlier runs with the new model. A warning counts the voxels that moved. It stays
+  on the draft's later results and in the revision you save. Saved revisions never change.
 - **Remove mark** takes out one mark. Point at it in the 3D view or on a slice: the mark outlined in
   white goes when you click, and **↶ Undo** puts the mark back.
 - Removing a mark that was already run discards the result on screen, and **↶ Undo** brings back the

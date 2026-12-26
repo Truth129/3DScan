@@ -943,7 +943,6 @@ class Service:
             parent=parent["id"],
             acquisition=acquisition,
             job=job,
-            extra_qc=run_manifest.get("qc", []),
             operation=operation,
             inference_manifest=run_manifest,
         )
@@ -1000,7 +999,7 @@ class Service:
         image_source=None,
         frame_selector=None,
     ):
-        from . import imaging, surfaces
+        from . import imaging, run_warnings, surfaces
         from .image_assets import bind_structures, public_image_asset
 
         geometry = imaging.geometry(ct)
@@ -1127,7 +1126,6 @@ class Service:
             geometry=geometry,
             structures=reviewed_structures,
             synthetic=bool(self.store.get("cases", case_id).get("synthetic")),
-            qc=sorted({warning for s in reviewed_structures for warning in s["qc"]} | set(extra_qc or [])),
             directory=str(directory),
             ct_file=str(ct),
             acquisition=acquisition,
@@ -1142,8 +1140,13 @@ class Service:
             pipeline_code_sha256=code_fingerprint(),
             inference_manifest=inference_manifest,
         )
-        if parent:
-            previous = self.store.revision(case_id, parent)
+        previous = self.store.revision(case_id, parent) if parent else None
+        result["run_warnings"] = run_warnings.after(run_warnings.of(self.store, previous) if previous else [], result, previous)
+        # A phantom stays one whatever runs on it.
+        scan_notes = [line for line in previous.get("qc", []) if line.startswith("Synthetic")] if previous else []
+        own = {line for entry in reviewed_structures for line in entry["qc"]}
+        result["qc"] = sorted({*own, *run_warnings.lines(result["run_warnings"]), *scan_notes, *(extra_qc or [])})
+        if previous:
             for key in ("segmentation_settings", "segmentation_runs"):
                 if key in previous:
                     result[key] = previous[key]
@@ -1236,7 +1239,6 @@ class Service:
             operation=operation,
             acquisition=parent.get("acquisition"),
             job=job,
-            extra_qc=self._inherited_qc(parent),
             inference_manifest=parent.get("inference_manifest"),
         )
 
@@ -1276,7 +1278,6 @@ class Service:
             operation=operation,
             acquisition=parent.get("acquisition"),
             job=job,
-            extra_qc=self._inherited_qc(parent),
             inference_manifest=parent.get("inference_manifest"),
         )
 
@@ -1369,7 +1370,6 @@ class Service:
             code_version=__version__,
             code_sha256=code_fingerprint(),
         )
-        qc = self._inherited_qc(parent) + [f"Empty label omitted: {label}; inspect scan coverage" for label in empty]
         return self.build_revision(
             job["case_id"],
             ct,
@@ -1379,13 +1379,8 @@ class Service:
             operation=operation,
             acquisition=parent.get("acquisition"),
             job=job,
-            extra_qc=qc,
             inference_manifest=manifest,
         )
-
-    @staticmethod
-    def _inherited_qc(parent):
-        return list((parent.get("inference_manifest") or {}).get("qc", [])) + [warning for warning in parent.get("qc", []) if warning.startswith("Synthetic")]
 
     def _correct(self, job):
         from . import slicer_io
@@ -1409,7 +1404,6 @@ class Service:
             operation={"type": "slicer_import", "code_version": __version__, "code_sha256": code_fingerprint()},
             acquisition=parent.get("acquisition"),
             job=job,
-            extra_qc=self._inherited_qc(parent),
             inference_manifest=parent.get("inference_manifest"),
         )
         revision["review_status"] = "corrected"

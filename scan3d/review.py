@@ -17,7 +17,7 @@ import shutil
 import numpy as np
 
 from .fileio import atomic_json, code_fingerprint, hash_file as _digest
-from . import __version__, imaging, inference_paths, voxtell
+from . import __version__, imaging, inference_paths, run_warnings, voxtell
 from .errors import NotFound
 from .identity import actor_id
 from .interactive_prompts import mark_name, materialize_prompt, normalize_options, normalize_prompts
@@ -193,6 +193,18 @@ def _far_removal_share(before, after, affine, prompts):
     return len(lost) / len(inside)
 
 
+def _continued(candidate, payload, ct_digest, before_digest):
+    """Whether a stored result holds this job's first Apply steps, with its marks, options and sources."""
+    steps = candidate.get("batches_snapshot") or []
+    return (
+        bool(steps)
+        and payload["batches"][: len(steps)] == steps
+        and candidate.get("prompts_snapshot") == payload["prompts"][: steps[-1]["end"]]
+        and candidate.get("options") == payload["options"]
+        and (candidate.get("ct_sha256"), candidate.get("before_mask_sha256")) == (ct_digest, before_digest)
+    )
+
+
 def _stored_result(review, payload, ct_digest, before_digest):
     """The stored result of the longest run of this job's first Apply steps, or None.
 
@@ -207,11 +219,8 @@ def _stored_result(review, payload, ct_digest, before_digest):
     for candidate in review.get("candidates", {}).values():
         steps, provenance = candidate.get("batches_snapshot") or [], candidate.get("provenance") or {}
         if (
-            len(steps) < max(1, longest)
-            or payload["batches"][: len(steps)] != steps
-            or candidate.get("prompts_snapshot") != payload["prompts"][: steps[-1]["end"]]
-            or candidate.get("options") != payload["options"]
-            or (candidate.get("ct_sha256"), candidate.get("before_mask_sha256")) != (ct_digest, before_digest)
+            len(steps) < longest
+            or not _continued(candidate, payload, ct_digest, before_digest)
             or not candidate.get("mask_sha256")
             or provenance.get("output_mask_sha256") != candidate["mask_sha256"]
         ):
@@ -221,6 +230,24 @@ def _stored_result(review, payload, ct_digest, before_digest):
         return None
     engine = {key: best["provenance"].get(key) for key in RESULT_IDENTITY}
     return dict(mask_path=best["mask_file"], mask_sha256=best["mask_sha256"], batches=longest, engine=engine)
+
+
+def _replay_lines(review, payload, ct_digest, before_digest, check, voxel_volume_ml):
+    """How far replays moved results the reader saw: this run's `check`, after those of the results it repeats or continues.
+
+    A run that continues from a replayed result moves nothing itself, and its mask still holds what the
+    replay moved. A result from before the replay, as after an Undo, has none of that.
+    """
+    earlier = [candidate for candidate in review.get("candidates", {}).values() if _continued(candidate, payload, ct_digest, before_digest)]
+    checks = [(candidate.get("provenance") or {}).get("replay_check") for candidate in earlier]
+    return list(
+        dict.fromkeys(
+            f"Repeating the earlier steps moved {moved['changed_voxels']:,} voxels ({moved['changed_voxels'] * voxel_volume_ml:.2f} mL) of the result you saw "
+            f"after Apply step {moved['batches']}; recheck the whole structure before saving"
+            for moved in [*checks, check]
+            if moved and moved["changed_voxels"]
+        )
+    )
 
 
 def public_review(record):
@@ -702,9 +729,9 @@ class ReviewManager:
                         imaging._save_mask(writable, image, Path(result_path))
                         del writable
                         if overlap == peer_count:
-                            warnings.append(f"Replacing overlap leaves {entry['name']} empty; inspect this subdivision")
+                            warnings.append(run_warnings.emptied(entry["name"]))
                     elif peer_id not in protected:
-                        warnings.append(f"Overlap with {entry['name']} is preserved; no exclusive sibling relationship was selected")
+                        warnings.append(run_warnings.preserved(entry["name"]))
                 if _digest(entry["mask_file"]) != digest:
                     raise ValueError("An overlapping source mask changed during candidate preparation")
                 del peer
@@ -849,15 +876,9 @@ class ReviewManager:
                 "check the whole structure before saving",
             )
         # A stored result that could not be rebuilt from, as after a re-run on another card, was still
-        # compared with the replay at its step: those are voxels the reader already inspected.
-        # A relationship-only Apply copies an earlier run's provenance but repeats nothing.
-        if (check := provenance.get("replay_check")) and check["changed_voxels"] and not provenance.get("reused_prediction"):
-            moved = check["changed_voxels"]
-            overlap["warnings"].insert(
-                0,
-                f"Repeating the earlier steps moved {moved:,} voxels ({moved * voxel_volume_ml:.2f} mL) of the result you saw "
-                f"after Apply step {check['batches']}; recheck the whole structure before saving",
-            )
+        # compared with the replay at its step: those are voxels the reader already inspected. The
+        # draft's later results hold them too, until it is saved.
+        overlap["warnings"][:0] = _replay_lines(review, job["payload"], ct_digest, before_digest, provenance.get("replay_check"), voxel_volume_ml)
         # Only steps this run made; a relationship-only Apply repeats none. Not found is a valid answer.
         steps = [] if provenance.get("reused_prediction") else provenance.get("batch_statistics") or []
         if any(step.get("kind") == "text" and step.get("found_voxels") == 0 for step in steps):
@@ -997,7 +1018,6 @@ class ReviewManager:
             operation=operation,
             acquisition=base.get("acquisition"),
             job=job,
-            extra_qc=sorted(set(self.service._inherited_qc(base)) | set(candidate.get("warnings", []))),
             inference_manifest=base.get("inference_manifest"),
         )
         verify_sources()

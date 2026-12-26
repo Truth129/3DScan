@@ -80,7 +80,8 @@ class NnunetModel:
     if_empty: str = ""
     # Shown in brackets after the model's outputs and in its task's label, when shorter than name.
     short_name: str = ""
-    # Give the network the voxel sizes in the file's header, as SimpleITK does, not the affine's.
+    # Give the network the voxel sizes in the file's header, as upstream's SimpleITK reader does, not the
+    # affine's. Off for a model that runs on its own crop or grid, where the worker follows upstream's own rule.
     header_spacing: bool = False
     # Record what PANTHER's own shape filter would say of the mask (scan3d/panther.py). Nothing acts on it.
     shape_filter: bool = False
@@ -147,6 +148,7 @@ MODELS = {
             tile_step_size=0.5,
             url="https://github.com/hhaentze/MRSegmentator/releases/download/v1.2.0/weights.zip",
             archive_sha256="dd26c1b511908a1f2a752b7fe8f5ca9c5603fc3e69fa52f57bf3ccdd52ceb286",
+            header_spacing=True,
             files={
                 "dataset.json": "019686402ce0335ca90acaa188b8e423585bafcb47fbea1e055635172023efee",
                 "plans.json": "cf5854736d759357cb7a88c7f3428f75e60bfa88ae7af0dcb7f22dbca8106fe3",
@@ -178,6 +180,7 @@ MODELS = {
             axes="LAS",
             # The ImageCAS-X paper scores every method after this cleanup (appendix E.4).
             smallest_piece=100,
+            header_spacing=True,
             files={
                 "dataset.json": "43d1e6d7b11c3af807484ce1bb4c660f1ae83ca1934eebf7390e675ab24403da",
                 "plans.json": "1d1d83ab3d0af4542f23ed047ea9769249e07058d85348ee483e95e757245e14",
@@ -208,6 +211,7 @@ MODELS = {
             axes="LAS",
             smallest_piece=100,
             engine="cas_net",
+            header_spacing=True,
             files={"cas_net.pt": "f3e280b74e2f3c32ac122996100694fb7d1357f3aa2e582e5e6bb7461f90d6c1"},
         ),
         NnunetModel(
@@ -225,6 +229,7 @@ MODELS = {
             archive_sha256="125c40e2a19acd8827a42a0e922c6140ed5518e20ff7ccfadc0ebdf32e17dfc8",
             # FLAMeS's voxel order, so this model's mask lines up with FLAMeS's input.
             axes="LAS",
+            header_spacing=True,
             files={
                 "dataset.json": "aad907d0ec0abbd49da7eabacf640a768efd83e8e96e8b60322a2739b7de766a",
                 "plans.json": "c4994d570255573277d57dfd2789a4c5c25dfe6c4c050625f1d186adbbcf8811",
@@ -251,6 +256,7 @@ MODELS = {
             # mirrors on all three axes, so only the axis order matters.
             axes="LAS",
             skull_strip="hdbet_brain",
+            header_spacing=True,
             files={
                 "dataset.json": "833d31b097702f812940f9a8fd51eece30e75f3ba472ece975cbb657d671f06a",
                 "plans.json": "387d1440eb8ef62a930623d4a0bf9ee4e4886e12a922977c2b60d7b90b791d33",
@@ -373,6 +379,7 @@ MODELS = {
             # nnU-Net's reader turned every image to RAS, and the model never mirrors left to
             # right, so this order decides which breast is which.
             axes="RAS",
+            header_spacing=True,
             files={
                 "dataset.json": "0570e0acea9ee107c986732ed0656cb658e9e448ba9f3faa0391c136b9291e6a",
                 "plans.json": "5618d66983c643e8558f4c67fac7101d7fa6cc52465fabf8ce2c576f9d7dab0b",
@@ -398,6 +405,7 @@ MODELS = {
             # Its training images kept their acquisition order: axial Duke scans and sagittal
             # I-SPY scans. Axial order suits axial DCE, and the model mirrors on all three axes.
             axes="LPS",
+            header_spacing=True,
             files={
                 "dataset.json": "cedd8b4e1e709784de09c41348b3a774541b38e5113ceb5a6fdc92301d5a6061",
                 "plans.json": "15013ddf2434e407253d1a051871545a8d2ee055e5a7aa25c92c2a64137799a0",

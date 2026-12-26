@@ -235,6 +235,9 @@ An immutable source image.
  model_provenance?, segmentation_settings?, segmentation_runs?}
 ```
 
+- `qc`: lines to show the reader: each mask's own checks, and the warnings of every run and saved
+  correction whose structures are still here. See
+  [ARCHITECTURE.md](ARCHITECTURE.md#store-and-revision-model).
 - `review_status`: `unreviewed`, `reviewed` or `corrected`.
 - `source`: `dicom`, `totalsegmentator`, `nnunet_model`, `refinement`, `slicer_correction`,
   `include_all_outputs`, `dicom_seg_import`, `synthetic_demo`, `direct_edit_correction`,
@@ -326,7 +329,9 @@ relationship}`.
 - `warnings`: lines to show the reader, copied into the saved revision's `qc`. An nnInteractive
   candidate adds one when it removes 5% or more of the saved mask's interior, voxels over 2 mm
   deep, more than 40 mm from every mark, unless the draft holds an Exclude `text` prompt. A `text`
-  step that found nothing adds `VoxTell found nothing for this description.`
+  step that found nothing adds `VoxTell found nothing for this description.` A line saying how far a
+  replay moved the result the reader saw stays on the draft's later results too, except after an Undo to
+  a result from before the replay.
 - `gpu_name`: the GPU the run measured, when the job named a path and the run reported one. A
   relationship-only Apply keeps the one it reuses.
 

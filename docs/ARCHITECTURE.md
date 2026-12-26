@@ -50,6 +50,7 @@ viewer rather than replacing one.
 | `scan3d/dicom.py`, `enhanced_mr.py`, `modalities.py`, `image_assets.py` | Series validation, conversion, image identity           |
 | `scan3d/segmentation*.py`                                               | TotalSegmentator runs, task catalog, result merging     |
 | `scan3d/nnunet_models.py`, `nnunet_worker.py`, `cas_net.py`             | Pinned nnU-Net models, CAS-Net and their worker         |
+| `scan3d/run_warnings.py`                                                | Which run warnings a revision's masks still carry       |
 | `scan3d/sc_crop.py`                                                     | Spinal cord box for the Spinal Cord Toolbox models      |
 | `scan3d/liver_crop.py`                                                  | Liver box for OpenPVHV                                  |
 | `scan3d/totalspineseg.py`                                               | TotalSpineSeg's grids and disc and vertebra numbering   |
@@ -163,11 +164,25 @@ record is committed only after its files are complete. Records store absolute pa
   structure, reviewer-added or not, whose anatomical name matches ignoring case, underscores and
   whitespace, so `total_v3:liver` replaces `total:liver`. Voxels are never subtracted. A
   conflicting result fails before anything is published.
+- **Warnings.** A revision can hold masks of several runs. Its record lists each run's and saved
+  correction's warnings with the structures they concern, in `run_warnings`
+  (`scan3d/run_warnings.py`), and `qc` shows them. Every kind of new revision takes that list from its
+  parent, and a warning goes when none of its structures is left.
+  - A line that names its task goes when that task runs again. If the task marked nothing, the run's
+    other structures hold the line until then.
+  - After its own revision, a correction's line starts with the name of its segment.
+  - An overlap line goes when either mask is replaced or corrected again, which measures it anew.
+  - A revision saved before this list existed is never rewritten, so its `qc` can lack an earlier run's
+    warnings. The next revision made from it works the list out from its history and shows them again.
 - **Vertebral bodies.** `vertebrae_pp` and `vertebrae_pp_refined` mark bodies under Whole body's
   vertebra labels. Their outputs match only each other's, so `vertebrae_pp_refined:vertebrae_L1`,
   named `Vertebral body L1`, stays beside `total:vertebrae_L1`.
 - **Comparing models.** A pinned nnU-Net model's structures match only that model's, so
   `mrsegmentator:liver` and `total:liver` stay side by side. Its run has the source `nnunet_model`.
+  A model that reads the scan itself gets the voxel sizes in the NIfTI header, as from upstream's
+  SimpleITK reader (`header_spacing`). On an oblique scan the affine's own lengths differ from them in
+  the last digits, and nnU-Net and CAS-Net round their grid at exact halves, so those could move it by
+  a slice. A header that contradicts the affine or uses other units is not used.
   A pinned model can run another first in the same worker: FLAMeS runs HD-BET and sets every voxel
   outside its brain mask to zero. Both models' weights are checked before the run.
   A pinned model can also crop to a helper's box first and let its folds vote: the Spinal Cord

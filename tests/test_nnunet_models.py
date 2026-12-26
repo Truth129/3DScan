@@ -212,6 +212,93 @@ def test_model_input_matches_the_simpleitk_reader_the_model_was_trained_with(tmp
     assert np.array_equal(nnunet_worker.native_labels(array[0], back), values)
 
 
+# Each of these upstreams reads the scan with SimpleITK, whose voxel sizes are the header's. The models left out
+# work on a crop or grid of their own, whose voxel sizes have their own rule and tests.
+SIMPLEITK_READ = (
+    "mrsegmentator",
+    "imagecasx_coronary",
+    "imagecasx_cas_net",
+    "hdbet_brain",
+    "flames_ms_lesions",
+    "breastdivider",
+    "mamamia_breast_tumour",
+    "panther_lesion_candidates",
+)
+
+
+def oblique(path, sizes, turned, codes=(1, 1), units="mm"):
+    """An oblique scan as dcm2niix writes one: float32 voxel sizes in the header, and an affine that misses them in the last digits."""
+    first, second = np.deg2rad(turned), np.deg2rad(turned / 2)
+    about_x = np.array([[1, 0, 0], [0, np.cos(first), -np.sin(first)], [0, np.sin(first), np.cos(first)]])
+    about_z = np.array([[np.cos(second), -np.sin(second), 0], [np.sin(second), np.cos(second), 0], [0, 0, 1]])
+    affine = np.eye(4)
+    affine[:3, :3] = about_x @ about_z @ np.diag([-1, 1, 1]) @ np.diag(sizes)
+    image = nib.Nifti1Image(np.zeros((5, 6, 7), np.int16), affine)
+    image.header.set_xyzt_units(units)
+    image.set_qform(affine, codes[0])
+    image.set_sform(affine @ np.diag([1 + 1.1e-5, 1 - 0.9e-5, 1 - 1.5e-5, 1]), codes[1])
+    nib.save(image, path)
+    return affine
+
+
+def spacing_given(tmp_path, monkeypatch, model_id):
+    """The voxel sizes the real worker hands to each network of a model."""
+    seen = []
+
+    def run(model, folder, image, spacing, *_):
+        seen.append(spacing)
+        return np.zeros(image.shape[1:], np.uint8), "test", None
+
+    monkeypatch.setattr(nnunet_worker, "run", run)
+    arguments = f"-i {tmp_path}/image.nii.gz -o {tmp_path} --task {model_id} --model-folder model --skull-strip-folder hdbet --device cpu"
+    monkeypatch.setattr(sys, "argv", ["worker", *arguments.split(), "--report", str(tmp_path / "report.json")])
+    nnunet_worker.main()
+    return seen
+
+
+@pytest.mark.parametrize("model_id", SIMPLEITK_READ)
+@pytest.mark.parametrize("turned", [0, 7, 19])
+def test_a_network_gets_the_voxel_sizes_upstreams_reader_gives_on_an_oblique_scan(tmp_path, monkeypatch, nnunet_version, model_id, turned):
+    """nnU-Net and CAS-Net round their grid at exact halves, so a last-digit difference moves it by a whole slice."""
+    oblique(tmp_path / "image.nii.gz", (0.703125, 0.703125, 2.5), turned)
+    upstream = sitk.DICOMOrient(sitk.ReadImage(str(tmp_path / "image.nii.gz")), nnunet_models.MODELS[model_id].axes)
+    seen = spacing_given(tmp_path, monkeypatch, model_id)
+    assert list(upstream.GetSpacing())[::-1] == [2.5, 0.703125, 0.703125]
+    assert seen == [[2.5, 0.703125, 0.703125]] * (2 if nnunet_models.MODELS[model_id].skull_strip else 1)
+
+
+def test_every_model_run_on_the_scan_itself_takes_its_voxel_sizes_from_the_header():
+    whole = {model.id for model in nnunet_models.MODELS.values() if model.modalities and not model.crop and not model.step1}
+    assert whole == set(SIMPLEITK_READ) == {model.id for model in nnunet_models.MODELS.values() if model.header_spacing}
+
+
+@pytest.mark.parametrize(("units", "factor"), [("meter", 1000), ("micron", 0.001)])
+def test_a_header_in_other_units_never_gives_a_network_its_voxel_sizes(tmp_path, monkeypatch, nnunet_version, units, factor):
+    oblique(tmp_path / "image.nii.gz", np.divide((0.75, 0.75, 2.5), factor), 7, units=units)
+    [spacing] = spacing_given(tmp_path, monkeypatch, "mrsegmentator")
+    np.testing.assert_allclose(spacing, [2.5, 0.75, 0.75], rtol=2e-5)
+
+
+def test_a_header_that_contradicts_the_affine_never_gives_a_network_its_voxel_sizes(tmp_path, monkeypatch, nnunet_version):
+    affine = oblique(tmp_path / "image.nii.gz", (0.75, 0.75, 2.5), 7)
+    image = nib.load(tmp_path / "image.nii.gz")
+    image.header["pixdim"][3] = 5.0  # As after an edit of the header alone. The affine is what 3DScan measures with.
+    nib.save(nib.Nifti1Image(np.zeros((5, 6, 7), np.int16), None, image.header), tmp_path / "image.nii.gz")
+    np.testing.assert_allclose(nib.load(tmp_path / "image.nii.gz").affine, affine, atol=1e-3)
+    [spacing] = spacing_given(tmp_path, monkeypatch, "mrsegmentator")
+    np.testing.assert_allclose(spacing, [2.5, 0.75, 0.75], rtol=2e-5)
+
+
+def test_a_run_from_before_the_voxel_sizes_changed_is_not_reused(tmp_path, monkeypatch):
+    """The cache key names this rule, because nothing else in it changes with a model's entry."""
+    monkeypatch.setenv("SCAN3D_SEGMENTATION_MODELS", str(tmp_path / "models"))
+    entry = nnunet_models.MODELS["mrsegmentator"]
+    now = segmentation._nnunet_descriptor(entry)
+    before = segmentation._nnunet_descriptor(replace(entry, header_spacing=False))
+    assert now["header_spacing"] is True and now != before
+    assert "header_spacing" not in segmentation._nnunet_descriptor(nnunet_models.MODELS["sct_spinal_cord"])
+
+
 def test_model_axes_on_a_sheared_grid_face_the_patient_and_keep_every_voxel():
     shape = (6, 7, 8)
     affine = np.array([[-0.7, -0.15, 0.0, 34.0], [0.1, 0.0, 1.2, -71.0], [0.05, 1.1, 0.2, 14.0], [0.0, 0.0, 0.0, 1.0]])
