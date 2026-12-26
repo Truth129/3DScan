@@ -615,7 +615,7 @@ second GPU copy of the CT.
   the coarsest voxel spacing or 1 mm, whichever is larger.
 
 Masking and colouring patch exact shader anchors through a factory local to one actor. That bridge
-checks the installed versions (Cornerstone3D 5.28.1, vtk.js 36.4.1) and throws on a mismatch.
+checks the installed versions (Cornerstone3D 5.29.8, vtk.js 36.4.1) and throws on a mismatch.
 [DEVELOPMENT.md](DEVELOPMENT.md) has the rules for shader changes.
 
 ### Three.js renderer
