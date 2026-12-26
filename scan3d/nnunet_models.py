@@ -2,8 +2,8 @@
 
 Metadata only: reading this imports neither PyTorch nor nnU-Net and starts no GPU.
 Requests never download a model; scripts/download_segmentation_model.py does. A
-checkpoint is a pickle that nnU-Net loads with weights_only=False, so a run checks
-every file against these hashes first.
+checkpoint is a pickle, so a run checks every file against these hashes first, and
+the worker then loads it with a restricted unpickler that runs no code from it.
 """
 
 from __future__ import annotations

@@ -15,6 +15,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import pickle
 import re
 import shutil
 import sys
@@ -635,11 +636,28 @@ def spine(request, progress):
     }
 
 
+def _restrict_checkpoints():
+    """For the rest of this process, load no code out of a model file: nothing here pins the body stats ones by hash.
+
+    Upstream's loader retries a refused file with weights_only=False. This PyTorch setting makes that True as
+    well, so a file gets tensors, plain data and the classes below, all that the published models hold.
+    """
+    from monai.data.meta_tensor import MetaTensor
+    from monai.utils.enums import MetaKeys, SpaceKeys
+    import torch
+
+    # PyTorch refuses every load with both set.
+    os.environ.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
+    os.environ["TORCH_FORCE_WEIGHTS_ONLY_LOAD"] = "1"
+    scalar, (dtype, _) = np.float64(0).__reduce__()
+    torch.serialization.add_safe_globals([MetaTensor, MetaKeys, SpaceKeys, scalar, np.dtype, type(dtype)])
+
+
 def body_stats(request, progress):
     """TotalSegmentator's body stats command, its default CNN, on the reference image and always the CPU.
 
     Only upstream's generator is called, not its command's main(), which would also send usage statistics."""
-    from .body_stats_report import NO_LICENSE, installed, missing_model
+    from .body_stats_report import NO_LICENSE, installed, missing_model, refused_model
 
     modality = request["modality"]
     # Upstream downloads a missing model, which a job must never do.
@@ -648,10 +666,13 @@ def body_stats(request, progress):
     try:
         from totalsegmentator.bin.totalseg_get_body_stats import get_body_stats
 
+        _restrict_checkpoints()
         result = None
         for step in get_body_stats(Path(request["ct"]), modality.lower(), f_type="niigz", device="cpu", model_type="cnn", quiet=True):
             progress(step["status"])
             result = step.get("result", result)
+    except pickle.UnpicklingError as error:
+        raise Failure(refused_model(modality)) from error
     except SystemExit as error:
         # Upstream's show_license_info() ends the process without a license.
         raise Failure(NO_LICENSE) from error

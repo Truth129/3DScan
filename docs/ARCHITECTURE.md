@@ -110,6 +110,9 @@ flowchart TD
 - **Prepare** is a `process` job. It runs dcm2niix on exactly one series, unless
   `converted/<sha256>/` already holds it, then checks the geometry and creates an image-only
   revision. Scan-region and timing labels never select frames, change intensities or choose a task.
+  JPEG and RLE frames that stop early are refused first, because dcm2niix fills in the rest
+  of the slice without an error. It also misreads some whole lossless JPEG: 16-bit samples with
+  predictors 5 to 7, a point transform or restart intervals. GDCM decodes a series with any of these.
 - **Segment** is a `segment` job. It runs one TotalSegmentator task on the active revision at full
   resolution and keeps every nonempty output. Its cache key covers the image hash, options, package
   versions, wrapper code and device request.
@@ -335,8 +338,8 @@ it starts:
   words, which VoxTell finds in the whole scan.
 
 Upstream's refinement resets every prompt channel, so the adapter registers the draft's marks again
-after it, and they keep guiding later runs. It can also sample at random, so each Apply step seeds
-NumPy's generator from the draft and the step's place, then restores the generator.
+after it, and they keep guiding later runs. Its random sampling has a fixed seed of its own, and each
+Apply step also seeds NumPy's generator from the draft and the step's place, then restores it.
 
 **Descriptions.** Each is an Apply step of its own, and the pending marks before, between or after
 descriptions make one step per run of marks. VoxTell reads the scan's own voxels reordered and
@@ -519,6 +522,8 @@ body stats.
 7. Body stats has no needs or recipe and reads a CT or an MR. Its worker calls upstream's
    `get_body_stats` generator (the CNN) on the CPU, and first refuses when a model fold is missing,
    so a job never downloads. Its key also covers the model's files and the monai and torch versions.
+   No hash pins those files, so the worker loads them as data only, where upstream's loader would fall
+   back to running code from a file that asks for it, and the job fails on such a file.
 
 Sheared grids are refused, because upstream measures with per-axis voxel spacings. The folder's key
 covers the report code (`reports.py`, `report_worker.py` and the report's own module), the image,

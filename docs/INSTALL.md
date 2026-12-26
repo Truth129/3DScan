@@ -178,8 +178,7 @@ with `--torch none` has none of them: add them first with `scripts/bootstrap.sh 
   a run.
 - `target` or `prefix` under `[pip]` or `no-cache` in a `uv.toml`, and an index that forbids
   storing what it serves, are not supported.
-- The lock is `requirements/cuda-py314.lock`. uv checks its hashes only when it fetches a package,
-  and the tools that build the source-only acvl-utils are fetched without hashes.
+- The lock is `requirements/cuda-py314.lock`. uv checks its hashes only when it fetches a package.
 
 The script ends with a GPU check. Its proof, `nvidia.json` in `.runtime/inference-paths/` or
 `SCAN3D_INFERENCE_PATH_DIR`, is the whole registration: once the check passes, a running app that
@@ -252,7 +251,9 @@ TOTALSEG_HOME_DIR=.runtime/totalsegmentator .venv/bin/totalseg_download_weights 
 ```
 
 **nnInteractive** powers assisted corrections. `scripts/download_interactive_model.py` fetches the
-pinned `nnInteractive_v1.0` model into `.runtime/nninteractive/` and checks its SHA-256.
+pinned `nnInteractive_v2.0` model into `.runtime/nninteractive/` and checks its SHA-256. If you set
+`SCAN3D_NNINTERACTIVE_MODEL` for an earlier model, point it at the new folder first. The old
+`nnInteractive_v1.0` folder is no longer used.
 
 **VoxTell** is an optional research model for **Find** in AI assist, which draws a structure
 described in words. It downloads and keeps about 1.8 GB, and knows 14,194 phrases:
@@ -358,7 +359,8 @@ Synapse sign-in, so download `full_image_dce_mri_tumor_segmentation.zip` (1.2 GB
 ```
 
 The weights go to `.runtime/segmentation-models/`. Every file is checked against a pinned SHA-256
-when it is downloaded and before each run. Requests never download them.
+when it is downloaded and before each run, and a checkpoint that asks to run code is refused even
+then. Requests never download them.
 
 **Check the licenses before you use them.** nnInteractive's
 [pretrained weights](https://huggingface.co/MIC-DKFZ/nnInteractive) and VoxTell's
@@ -408,6 +410,7 @@ See the [user guide](USER_GUIDE.md) for what a backup contains and how to restor
 | ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `dcm2niix is required`                    | Run `scripts/build_dcm2niix.sh`, or set `SCAN3D_DCM2NIIX`.                                                                         |
 | Compressed CT will not import             | Your `dcm2niix` may lack JPEG 2000 or JPEG-LS support. Use the pinned build.                                                       |
+| `A compressed image … is cut short`       | The file is incomplete. Export or send the series from its source again.                                                           |
 | Blank page at the app's address           | The viewer is not built. Run `scripts/bootstrap.sh` again without `--skip-web`.                                                    |
 | `Invalid host header`                     | Add the name you browse to in `SCAN3D_ALLOWED_HOSTS`.                                                                              |
 | `Sign in through the HTTPS address`       | Open the app at its HTTPS address. Beyond loopback, plain HTTP cannot sign in.                                                     |

@@ -3,6 +3,7 @@ straight and an oblique grid, its spine report measuring synthetic vertebral bod
 its body stats command called as upstream's own generator, here a stand-in."""
 
 import contextlib
+import importlib.util
 import json
 import re
 from pathlib import Path
@@ -504,6 +505,11 @@ def body_stats(tmp_path, monkeypatch):
     """A body stats request on a stand-in for upstream's command, which records how it was called; the
     model folder has its five folds for CT and none for MR."""
     monkeypatch.setenv("TOTALSEG_WEIGHTS_PATH", str(tmp_path / "weights"))
+    # The worker sets the first for the rest of its process, and PyTorch refuses every load with both.
+    monkeypatch.setenv("TORCH_FORCE_WEIGHTS_ONLY_LOAD", "0")
+    monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
+    if not importlib.util.find_spec("monai"):  # CI installs none, and the stand-in reads no model.
+        monkeypatch.setattr(report_worker, "_restrict_checkpoints", lambda: None)
     for fold in range(5):
         checkpoints = body_stats_report.folder("CT") / f"version_{fold}" / "checkpoints"
         checkpoints.mkdir(parents=True)
@@ -514,6 +520,8 @@ def body_stats(tmp_path, monkeypatch):
         calls.append((img, modality, options))
         if "raise" in behaviour:
             raise behaviour["raise"]
+        if "read" in behaviour:
+            behaviour["read"]()
         yield {"id": 1, "progress": 2, "status": "Loading data"}
         yield {"id": 2, "progress": 75, "status": "Predicting body stats with CNN"}
         result = {"weight": {"value": 96.57, "unit": "kg", "min": np.float32(90.45), "max": 104.5, "stddev": 4.7341}, "sex": {"value": "M", "unit": None}}
@@ -561,3 +569,56 @@ def test_body_stats_fails_with_a_sentence(body_stats, modality, error, sentence)
     assert json.loads((Path(request["output"]) / "error.json").read_text()) == {"error": sentence}
     # Without its model upstream is never called, so it cannot download one.
     assert len(calls) == (0 if error is None else 1)
+
+
+def fold_checkpoint(entry):
+    """The CT model's first fold, written as Lightning writes it, with `entry` among its settings."""
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("monai", reason="CI installs no monai")
+    (path,) = (body_stats_report.folder("CT") / "version_0" / "checkpoints").glob("*.ckpt")
+    torch.save({"state_dict": {"weight": torch.arange(4.0)}, "hyper_parameters": {"model": "resnet3d_10", "entry": entry}}, path)
+    return torch
+
+
+def upstream_reads(behaviour, seen):
+    """Has the stand-in command read the first fold with upstream's own loader, whose last resort is an unrestricted one."""
+    from totalsegmentator import cnn
+
+    behaviour["read"] = lambda: seen.append(cnn._load_fold_checkpoint_and_hparams(body_stats_report.folder("CT"), 0))
+
+
+def test_a_body_stats_model_that_asks_to_run_code_is_refused_before_any_of_it_runs(body_stats, tmp_path):
+    request, _, behaviour = body_stats
+    ran, seen = tmp_path / "ran", []
+
+    class Payload:
+        def __reduce__(self):
+            return open, (str(ran), "w")
+
+    fold_checkpoint(Payload())
+    upstream_reads(behaviour, seen)
+    with pytest.raises(SystemExit):
+        report_worker.run(request)
+    assert not ran.exists() and not seen
+    error = json.loads((Path(request["output"]) / "error.json").read_text())["error"]
+    assert error == "The body stats model for CT is damaged or asks to run code, so it was not loaded. Move its folder aside and install it again."
+
+
+def test_a_genuine_body_stats_model_never_needs_the_unrestricted_loader(body_stats, monkeypatch):
+    """The installed models hold MONAI tensors with their metadata, and the CT ones NumPy scores."""
+    request, _, behaviour = body_stats
+    pytest.importorskip("monai", reason="CI installs no monai")
+    from monai.data.meta_tensor import MetaTensor
+    from monai.utils.enums import MetaKeys, SpaceKeys
+
+    torch = pytest.importorskip("torch")
+    seen, asked, load = [], [], torch.load
+    image = MetaTensor(torch.ones(2), affine=torch.eye(4), meta={MetaKeys.SPACE: SpaceKeys.RAS})
+    fold_checkpoint([image, np.float64(0.5)])
+    upstream_reads(behaviour, seen)
+    monkeypatch.setattr(torch, "load", lambda *args, **options: (asked.append(options["weights_only"]), load(*args, **options))[1])
+    report_worker.body_stats(request, lambda step: None)
+    ((checkpoint, settings),) = seen
+    assert asked == [True]
+    assert checkpoint["state_dict"]["weight"].tolist() == [0, 1, 2, 3]
+    assert type(settings["entry"][0]) is MetaTensor and settings["entry"][0].meta[MetaKeys.SPACE] is SpaceKeys.RAS and settings["entry"][1] == 0.5

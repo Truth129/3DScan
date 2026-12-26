@@ -14,8 +14,6 @@ concurrency:
 jobs:
   python:
     name: Python 3.14
-    # Ubuntu 26.04 packages dcm2niix 1.0.20250506, the release scripts/build_dcm2niix.sh
-    # builds; 24.04 ships the July 2022 release.
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
@@ -27,11 +25,14 @@ jobs:
           python-version: "3.14"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: Install dcm2niix
-        # Tests that run the real converter skip without it.
+      - name: Build the pinned dcm2niix
+        # Ubuntu packages an older release than the one installs build, and tests that run
+        # the real converter skip without one.
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends dcm2niix
+          sudo apt-get install --yes --no-install-recommends libopenjp2-7-dev zlib1g-dev
+          scripts/build_dcm2niix.sh
+          echo "$PWD/.tools/bin" >> "$GITHUB_PATH"
       - name: Install scan3d with the test and lint extras (CPU only, no Torch or ROCm)
         run: python -m pip install --editable ".[test,lint]"
       - name: Install TotalSegmentator's task registry without its dependencies

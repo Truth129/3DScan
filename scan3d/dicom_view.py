@@ -38,6 +38,7 @@ _REFUSED_CHUNKS = {b"acTL", b"fcTL", b"fdAT", b"tRNS"}
 _DECODE_ERRORS = (OSError, SyntaxError, EOFError, ValueError, struct.error, zlib.error, Image.DecompressionBombError)
 # Copied after construction, because highdicom's validators refuse legal-in-the-
 # wild values here, and one odd date must not block a render that ignores it.
+# No other patient or study element leaves the source.
 _COPIED = (
     "PatientName",
     "PatientID",
@@ -247,19 +248,19 @@ def _encode(reference, pixels, *, text, series_uid, instance_number, moment, bur
     try:
         import highdicom as hd
     except ImportError:
-        raise DicomViewError("DICOM view export requires the qualified highdicom 0.28.2 dependency") from None
-    if hd.__version__ != "0.28.2":
+        raise DicomViewError("DICOM view export requires the qualified highdicom 0.29.1 dependency") from None
+    if hd.__version__ != "0.29.1":
         raise DicomViewError("DICOM view export requires qualification of this highdicom version")
-    template = deepcopy(reference)
-    for keyword in _COPIED:
-        if keyword in template:
-            del template[keyword]
-    result = hd.sc.SCImage.from_ref_dataset(
-        ref_dataset=template,
+    try:
+        scanner = [hd.ContributingEquipment.for_image_acquisition(reference)]
+    except Exception:
+        scanner = None  # Optional, and highdicom refuses a source without a manufacturer.
+    # Not from_ref_dataset, which copies every patient and study element the source has.
+    result = hd.sc.SCImage(
         pixel_array=pixels,
         photometric_interpretation="RGB",
-        bits_allocated=8,
         coordinate_system="PATIENT",
+        study_instance_uid=reference.StudyInstanceUID,
         series_instance_uid=series_uid,
         series_number=text.series_number,
         sop_instance_uid=generate_uid(),
@@ -273,9 +274,7 @@ def _encode(reference, pixels, *, text, series_uid, instance_number, moment, bur
         device_serial_number="3DScan",
         series_date=moment.date(),
         series_time=moment.time(),
-        # Given as an argument, not set afterwards: from_ref_dataset would
-        # otherwise validate the source's own value, and legal ISO 2022 and
-        # empty values fail that check.
+        contributing_equipment=scanner,
         specific_character_set="ISO_IR 192",
     )
     for keyword in (*_COPIED, "Laterality"):

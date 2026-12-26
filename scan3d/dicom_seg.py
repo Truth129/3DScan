@@ -226,6 +226,8 @@ def _source_stack(source_paths, reference, affine, cancelled):
         for key in ("PatientName", "PatientID", "PatientBirthDate", "PatientSex", "AccessionNumber", "StudyID", "StudyDate", "StudyTime"):
             if key not in image:
                 setattr(image, key, "")
+        # highdicom also refuses a direction cosine rounded past one, which the checks above accept.
+        image.ImageOrientationPatient = [min(max(value, -1), 1) for value in image.ImageOrientationPatient]
     if set(indices) != set(range(shape[slice_axis])):
         raise DicomSegError("Original CT does not cover every saved reference slice exactly once")
     return _Stack(tuple(images), slice_axis, row_axis, column_axis, row_sign, column_sign, tuple(indices)), stamps
@@ -253,8 +255,8 @@ def _encode(stack, pixels, segment, *, series_uid, instance_number, revision_id,
     try:
         import highdicom as hd
     except ImportError:
-        raise DicomSegError("DICOM SEG export requires the qualified highdicom 0.28.2 dependency") from None
-    if hd.__version__ != "0.28.2":
+        raise DicomSegError("DICOM SEG export requires the qualified highdicom 0.29.1 dependency") from None
+    if hd.__version__ != "0.29.1":
         raise DicomSegError("DICOM SEG export requires qualification of this highdicom version")
     # Removing ranked voxels applies a person's choice to the model's output.
     automatic = segment.automatic and not modified

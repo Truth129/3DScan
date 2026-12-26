@@ -28,11 +28,11 @@ from .imaging import _binary, _image, _save_mask, _voxel
 from .segmentation import SegmentationCancelled, _device_info
 
 
-ENGINE_VERSION = "2.7.1"
-MODEL_ID = "nnInteractive_v1.0"
+ENGINE_VERSION = "2.9.0"
+MODEL_ID = "nnInteractive_v2.0"
 MODEL_REPOSITORY = "MIC-DKFZ/nnInteractive"
-MODEL_REVISION = "3f308d751c00644e4fde6f09c600264b393b21b5"
-CHECKPOINT_SHA256 = "b3ac4421f85457bbd1aa0d87f5e67bcb7bc8e2ce6b824b6ac45077cc5d630ea9"
+MODEL_REVISION = "363751c68475583a239472aa9fbcf1dc3e8b2ff7"
+CHECKPOINT_SHA256 = "72d0ab9e82da353b590aab0983d2f172bcec3de7f7d74f9ea3479a1d5c08442a"
 MODEL_LICENSE = "CC BY-NC-SA 4.0"
 MIOPEN_FIND_MODE = "FAST"
 # A stored result is rebuilt from only on the model, card, build and adapter code that made it,
@@ -106,9 +106,9 @@ def _sha256(identity: tuple) -> str:
 
 def _model_files(directory: Path) -> list[Path]:
     # Deliberately load the pinned fold instead of guessing among checkpoints.
-    files = [directory / "fold_0" / "checkpoint_final.pth", directory / "plans.json", directory / "dataset.json"]
-    modern = directory / "inference_info.json"
-    files.append(modern if modern.is_file() else directory / "inference_session_class.json")
+    # inference_info.json holds the channel of each prompt kind, and upstream guesses v1.0's without it,
+    # so a folder that lacks it, such as v1.0's, is not this model.
+    files = [directory / name for name in ("fold_0/checkpoint_final.pth", "plans.json", "dataset.json", "inference_info.json")]
     if any(not path.is_file() or path.stat().st_size == 0 for path in files):
         raise RuntimeError("The pinned nnInteractive model has not been installed completely")
     return files
@@ -231,9 +231,9 @@ def _stored(value, history):
 def _step_seed(session_key: str, index: int) -> int:
     """NumPy's seed for one Apply step of one draft.
 
-    Upstream's refinement planner can fall back to `np.random.choice`, its only random call. A
-    seed from the draft and the step's place, not the process, lets a replay, a restore or another
-    worker draw what the first run drew.
+    Upstream 2.9 seeds its own generator, so no engine step draws from NumPy's today. Should one
+    again, a seed from the draft and the step's place, not the process, lets a replay, a restore or
+    another worker draw what the first run drew.
     """
     return int.from_bytes(hashlib.sha256(f"{session_key}|{index}".encode()).digest()[:4], "big")
 
@@ -435,8 +435,7 @@ class InteractiveRuntime:
         if self._owner_thread is not None and self._owner_thread != thread:
             raise RuntimeError("nnInteractive runtime must remain on its owning GPU worker thread")
         self._owner_thread = thread
-        # Each step seeds NumPy's global generator, the one upstream draws from; give the rest of
-        # the process its own back.
+        # Each step seeds NumPy's global generator; give the rest of the process its own back.
         generator = np.random.get_state()  # noqa: NPY002
         try:
             started = time.monotonic()

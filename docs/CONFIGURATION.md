@@ -123,6 +123,10 @@ default path's workers. An added path's workers get the same environment, except
 or `LD_PRELOAD` back from itself. `scripts/add_inference_path.sh` clears those two first, so clear
 them yourself if you run the check by hand.
 
+Leave nnU-Net's own `nnUNet_allow_unsafe_pickle` and `nnUNet_trusted_packages` unset. They let a
+model folder run code, and nnU-Net's refusal is the only guard on the nnU-Net weights that
+TotalSegmentator downloads, which 3DScan records by hash but does not pin.
+
 ### Orthanc
 
 Orthanc is optional, and the integration is off until `SCAN3D_ORTHANC_URL` is set.

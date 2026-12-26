@@ -43,6 +43,10 @@ def missing_model(modality):
     return f"The body stats model for {modality} is not installed on this server"
 
 
+def refused_model(modality):
+    return f"The body stats model for {modality} is damaged or asks to run code, so it was not loaded. Move its folder aside and install it again."
+
+
 def folder(modality):
     """The model folder as upstream's config.get_weights_dir finds it, which the worker's call resolves it
     with, read here without importing upstream."""

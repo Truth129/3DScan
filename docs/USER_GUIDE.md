@@ -521,6 +521,9 @@ segment or loops of a folded tube, and an Exclude on a large leak can remove muc
   corners and neighbouring organs.
 - A mark after **↶ Undo** continues from the last whole **Run AI** before it, and reruns marks of a
   run the Undo went inside, which can move voxels you already checked.
+- After an update that changes the AI model, an open draft keeps its result until the next **Run AI**,
+  which repeats its earlier runs with the new model. A warning on that result counts the voxels that
+  moved. Saved revisions never change.
 - **Remove mark** takes out one mark. Point at it in the 3D view or on a slice: the mark outlined in
   white goes when you click, and **↶ Undo** puts the mark back.
 - Removing a mark that was already run discards the result on screen, and **↶ Undo** brings back the

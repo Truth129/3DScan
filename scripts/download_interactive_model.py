@@ -10,8 +10,8 @@ load_environment()
 os.environ.setdefault("HF_HUB_CACHE", str(ROOT / ".cache" / "huggingface"))
 from huggingface_hub import snapshot_download
 
-REVISION = "3f308d751c00644e4fde6f09c600264b393b21b5"
-CHECKPOINT_SHA256 = "b3ac4421f85457bbd1aa0d87f5e67bcb7bc8e2ce6b824b6ac45077cc5d630ea9"
+REVISION = "363751c68475583a239472aa9fbcf1dc3e8b2ff7"
+CHECKPOINT_SHA256 = "72d0ab9e82da353b590aab0983d2f172bcec3de7f7d74f9ea3479a1d5c08442a"
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
             sha.update(block)
     if sha.hexdigest() != CHECKPOINT_SHA256:
         raise RuntimeError("Downloaded nnInteractive checkpoint failed its pinned checksum")
-    print(f"nnInteractive_v1.0 verified at {REVISION}; checkpoint {sha.hexdigest()}")
+    print(f"nnInteractive_v2.0 verified at {REVISION}; checkpoint {sha.hexdigest()}")
     print("Checkpoint license: CC BY-NC-SA 4.0")
 
 

@@ -9,13 +9,17 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 
 import nibabel as nib
 import numpy as np
 import pydicom
+from pydicom.encaps import generate_fragments
 from pydicom.errors import InvalidDicomError
+from pydicom.pixels import iter_pixels
+from pydicom.uid import JPEGBaseline8Bit, JPEGExtended12Bit, JPEGLossless, JPEGLosslessSV1, RLELossless
 
 
 _TAGS = [
@@ -106,6 +110,105 @@ def _converter_output(completed) -> bytes:
 
 def _compressed_inputs(items) -> bool:
     return any(ds.file_meta.get("TransferSyntaxUID", pydicom.uid.ExplicitVRLittleEndian).is_compressed for _, ds in items)
+
+
+# A JPEG marker other than a restart. Coded data escapes 0xFF, so a search from its start passes over it.
+_JPEG_MARKER = re.compile(rb"\xff+([^\x00\xff\xd0-\xd7])", re.DOTALL)
+
+
+def _coded_jpeg(path) -> tuple[bytes, int]:
+    """One file's JPEG fragments joined, and how many frames they hold.
+
+    Read from the file, because pydicom drops Pixel Data that lacks its closing
+    delimiter, which the converter does not need. No offset table is trusted.
+    """
+    with open(path, "rb") as stream:
+        header = pydicom.dcmread(stream, stop_before_pixels=True, specific_tags=["NumberOfFrames"])
+        length = struct.unpack("<8xL", stream.read(12))[0]
+        fragments = generate_fragments(stream if length == 0xFFFFFFFF else stream.read(length))
+        table = next(fragments)
+        return b"".join([table if table.startswith(b"\xff\xd8") else b"", *fragments]), int(header.get("NumberOfFrames") or 1)
+
+
+def _coded_samples(data: bytes, table: bytes) -> int:
+    """How many samples a lossless scan codes: each is a Huffman code, then as many bits as the code's value."""
+    lengths = np.zeros(1 << 16, dtype=np.uint8)  # Bits to step over, by the next 16; 0 is no code.
+    code, values = 0, iter(table[17:])
+    for bits in range(1, 17):
+        for _ in range(table[bits]):
+            size, room = next(values), 1 << 16 - bits
+            lengths[code * room : (code + 1) * room] = bits + (size if size < 16 else 0)
+            code += 1
+        code *= 2
+    padded = np.frombuffer(data.replace(b"\xff\x00", b"\xff") + b"\0\0", dtype=np.uint8).astype(np.uint32)
+    ahead = (padded[:-2] << 16 | padded[1:-1] << 8 | padded[2:])[:, None] >> np.arange(8, 0, -1, dtype=np.uint32) & 0xFFFF
+    steps = lengths[ahead].tobytes()
+    count = position = 0
+    while position < len(steps) and steps[position]:
+        position += steps[position]
+        count += position <= len(steps)
+    return count
+
+
+def _jpeg_frame(data: bytes, start: int) -> tuple[int, bool]:
+    """Where the next JPEG frame ends, and whether the converter misreads it. ValueError if it stops early.
+
+    Markers inside a segment, such as an embedded thumbnail's, are not the frame's.
+    A lossless frame without its end marker is whole if it codes every sample. A
+    lossy one is refused, because its samples are not counted here.
+    """
+    position = data.index(b"\xff\xd8", start) + 2
+    precision = samples = 0
+    table, scan, restarts, misread = b"", None, False, False
+    while True:
+        match = _JPEG_MARKER.search(data, position)
+        marker = match[1][0] if match else None
+        if marker == 0xD9 and scan is not None:
+            return match.end(), misread
+        if marker in (None, 0xD8, 0xD9):
+            end = match.start() if match else len(data)
+            if scan is None or misread or not samples or _coded_samples(data[scan:end], table) < samples:
+                raise ValueError
+            return end, misread
+        position = match.end() + int.from_bytes(data[match.end() : match.end() + 2], "big")
+        body = data[match.end() + 2 : position]
+        if marker == 0xC3:  # Lossless; the lossy kinds have others and leave these at 0.
+            precision, rows, columns, components = struct.unpack(">BHHB", body[:6])
+            samples = rows * columns * components
+        elif marker == 0xC4:
+            table = body
+        elif marker == 0xDD:
+            restarts = any(body)
+        elif marker == 0xDA:
+            scan = position
+            # In lossless JPEG dcm2niix 1.0.20261029 refuses restart intervals, ignores the point transform and
+            # takes 16-bit neighbours as signed, which changes what predictors 5 to 7 halve.
+            misread = misread or samples > 0 and (restarts or body[-1] & 15 != 0 or (precision == 16 and body[-3] > 4))
+
+
+def _check_whole_frames(items) -> bool:
+    """Refuse a JPEG or RLE frame that stops early, and say whether the converter misreads any other.
+
+    The converter decodes a cut one as far as it goes and leaves the rest of the
+    slice wrong, with no error. It refuses cut JPEG 2000 and JPEG-LS itself.
+    """
+    misread = False
+    for path, header in items:
+        syntax = header.file_meta.get("TransferSyntaxUID")
+        try:
+            if syntax == RLELossless:
+                # pydicom's own decoder raises when a segment is short.
+                for _ in iter_pixels(path, raw=True, decoding_plugin="pydicom"):
+                    pass
+            elif syntax in (JPEGBaseline8Bit, JPEGExtended12Bit, JPEGLossless, JPEGLosslessSV1):
+                data, frames = _coded_jpeg(path)
+                end = 0
+                for _ in range(frames):
+                    end, frame_misread = _jpeg_frame(data, end)
+                    misread = misread or frame_misread
+        except Exception:
+            raise ValueError("A compressed image in the selected series is cut short or damaged. Export or send the series again.") from None
+    return misread
 
 
 def _decoder_failure(completed, items) -> bool:
@@ -245,13 +348,16 @@ def _conversion_image_outputs(target: Path, items) -> tuple[list[Path], list[dic
     may be reduced to one image; arbitrary extra volumes remain an error.
     """
     volumes = sorted(target.glob("*.nii.gz"))
-    roi_pattern = re.compile(r"reference_ROI([1-9]|1[0-6])\.nii\.gz")
+    # A Philips Dixon image and its overlays also name their contrast.
+    dixon = (re.fullmatch(r"(reference_(?:water|fat|inphase|outphase))\.nii\.gz", path.name) for path in volumes)
+    stem = next((match.group(1) for match in dixon if match), "reference")
+    roi_pattern = re.compile(stem + r"_ROI([1-9]|1[0-6])\.nii\.gz")
     annotations = [(path, roi_pattern.fullmatch(path.name)) for path in volumes]
-    if any(path.name.startswith("reference_ROI") and match is None for path, match in annotations):
+    if any(path.name.startswith(f"{stem}_ROI") and match is None for path, match in annotations):
         return [], []
     if not any(match for _, match in annotations):
         return volumes, []
-    reference = target / "reference.nii.gz"
+    reference = target / f"{stem}.nii.gz"
     if reference not in volumes or any(path != reference and match is None for path, match in annotations):
         return [], []  # Missing primary or genuine/unknown additional images.
     try:
@@ -761,6 +867,7 @@ def convert_series(files, output_dir: Path) -> Path:
     destination = output_dir / "reference.nii.gz"
     if destination.exists():
         raise ValueError(f"Reference {modality} already exists; use a new processing directory")
+    misread = _check_whole_frames(items)
     with tempfile.TemporaryDirectory(prefix=".dicom-", dir=output_dir) as temporary:
         staging = Path(temporary)
         source = staging / "selected"
@@ -776,7 +883,7 @@ def convert_series(files, output_dir: Path) -> Path:
         completed, details = _run_converter(executable, source, target, output_dir, modality=modality)
         primary = completed
         normalizer = None
-        if _decoder_failure(completed, items):
+        if misread or _decoder_failure(completed, items):
             normalized = staging / "decoded"
             try:
                 normalizer = _normalize_compressed(items, normalized)

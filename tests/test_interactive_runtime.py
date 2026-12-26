@@ -62,7 +62,7 @@ def runtime_files(tmp_path, monkeypatch):
     monkeypatch.setattr(interactive, "_kernel_settings", nullcontext)
     directory = tmp_path / "model"
     (directory / "fold_0").mkdir(parents=True)
-    for name in ("fold_0/checkpoint_final.pth", "plans.json", "dataset.json", "inference_session_class.json"):
+    for name in ("fold_0/checkpoint_final.pth", "plans.json", "dataset.json", "inference_info.json"):
         (directory / name).write_text(name)
     monkeypatch.setenv("SCAN3D_NNINTERACTIVE_MODEL", str(directory))
     monkeypatch.setattr(interactive.metadata, "version", lambda name: interactive.ENGINE_VERSION)
@@ -126,7 +126,7 @@ class BatchRuntimeSession(FakeSession):
         self.do_autozoom = True
         self.evidence, self.calls, self.full_calls, self.initial_modes = [], [], [], []
         self.after_batch = self.after_full = None
-        self._interaction_regions = SimpleNamespace(add=lambda channel, box: None)
+        self._store = SimpleNamespace(paste=self._paste)
 
     def set_image(self, image):
         super().set_image(image)
@@ -142,8 +142,8 @@ class BatchRuntimeSession(FakeSession):
     def _get_prev_seg_channel(self):
         return 0
 
-    def _paste_interactions(self, channel, source, bbox, record_undo=True):
-        assert channel == 0 and record_undo is False
+    def _paste(self, channel, source, bbox):
+        assert channel == 0
         self.prev_seg[tuple(slice(a, b) for a, b in bbox)] = source
 
     def add_initial_seg_interaction(self, baseline, run_prediction):
@@ -425,6 +425,13 @@ def test_readiness_reports_a_missing_or_mismatched_package_and_an_incomplete_mod
     result = interactive.status()
     assert result["installed"] and not result["available"] and interactive.ENGINE_VERSION in result["reason"]
     monkeypatch.setattr(interactive.metadata, "version", lambda name: interactive.ENGINE_VERSION)
+    assert interactive.status()["available"]
+    # nnInteractive_v1.0's folder names its session class instead: a setting left on it reads as not installed.
+    info = runtime_files.directory / "inference_info.json"
+    info.rename(info.with_name("inference_session_class.json"))
+    result = interactive.status()
+    assert not result["available"] and not result["model_available"]
+    info.with_name("inference_session_class.json").rename(info)
     (runtime_files.directory / "fold_0/checkpoint_final.pth").unlink()
     result = interactive.status()
     assert not result["available"] and not result["model_available"]
@@ -542,6 +549,8 @@ def test_a_stored_result_rebuilds_a_cold_session_with_every_mark_and_runs_only_l
     for change, reason, check in (
         ({"mask_sha256": "0" * 64}, "hash", None),
         ({"engine": other}, "card", {"batches": 2, "changed_voxels": 0}),
+        # A draft from before an upgrade: the engine and the checkpoint both differ.
+        ({"engine": {**stored()["engine"], "engine_version": "2.7.1", "checkpoint_sha256": "0" * 64}}, "model", {"batches": 2, "changed_voxels": 0}),
         (
             {"engine": other, "mask_path": str(later), "mask_sha256": interactive._sha256(interactive._identity(later))},
             "card",
@@ -556,7 +565,7 @@ def test_a_stored_result_rebuilds_a_cold_session_with_every_mark_and_runs_only_l
 def test_each_step_draws_from_its_own_seed_in_warm_runs_and_replays_and_numpy_is_left_as_it_was(batch_runtime_files, tmp_path, monkeypatch):
     fixture, draws = batch_runtime_files, []
     original = BatchRuntimeSession._predict
-    # Upstream's refinement fallback draws from NumPy's global generator inside a prediction.
+    # As upstream's refinement fallback did before 2.8: draws from NumPy's global generator inside a prediction.
     monkeypatch.setattr(BatchRuntimeSession, "_predict", lambda session: (draws.append(np.random.random()), original(session))[1])  # noqa: NPY002
     prompts = [fixture.point("one", [7, 8, 9]), fixture.point("two", [3, 4, 5], False)]
     history = [boundary(1), boundary(2)]

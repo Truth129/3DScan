@@ -552,7 +552,7 @@ def segment(
     tasks = options["tasks"]
     model = nnunet_models.MODELS.get(tasks[0])
     engine, engine_version = (model.name, model.version) if model else ("TotalSegmentator", metadata.version("TotalSegmentator"))
-    # Before any child starts, because loading a checkpoint runs its pickle.
+    # Before any child starts, because a checkpoint is a pickle: the child's restricted loader is the second defence, not the first.
     if model and not _nnunet_descriptor(model)["complete"]:
         # A model run first has its own folder, and the script fetches only the folders that are gone.
         folders = " and ".join(nnunet_models.model_dir(part).name for part in nnunet_models.required(model) if not _pinned_files(part)[1])

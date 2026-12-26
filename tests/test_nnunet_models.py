@@ -4,6 +4,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import pickle
 import sys
 from types import SimpleNamespace
 import zipfile
@@ -911,6 +912,51 @@ def test_cord_model_folds_vote_without_mirrors_while_other_models_average_and_mi
     name = "Lesion"
     labels, _ = nnunet_worker.predict(nnunet_models.MODELS["flames_ms_lesions"], "folder", scan, [1, 1, 1], "cpu")
     assert made[-1]["use_mirroring"] is True and np.array_equal(labels, scan[0] >= 1)
+
+
+def saved_checkpoint(folder, extra):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("nnunetv2", reason="CI installs no nnU-Net")
+    path = folder / "fold_0" / "checkpoint_final.pth"
+    path.parent.mkdir(parents=True)
+    weights = {"layer.weight": torch.arange(4.0)}
+    torch.save({"network_weights": weights, "trainer_name": "nnUNetTrainer", "init_args": {"configuration": "3d_fullres"}, "logging": extra}, path)
+    return path
+
+
+@pytest.mark.parametrize("trainer", ["", "nnUNetTrainer"], ids=["nnunets-loader", "own-loader"])
+def test_a_checkpoint_that_asks_to_run_code_is_refused_before_any_of_it_runs(tmp_path, monkeypatch, trainer):
+    """The second defence, behind the hash check: weights are data, whichever of the worker's two ways loads them."""
+    ran = tmp_path / "ran"
+
+    class Payload:
+        def __reduce__(self):
+            return open, (str(ran), "w")
+
+    monkeypatch.delenv("nnUNet_allow_unsafe_pickle", raising=False)
+    saved_checkpoint(tmp_path, Payload())
+    for name in ("dataset.json", "plans.json"):
+        (tmp_path / name).write_text("{}")
+    model = replace(nnunet_models.MODELS["mrsegmentator"], folds=(0,), trainer=trainer)
+    with pytest.raises(pickle.UnpicklingError):
+        nnunet_worker.predict(model, tmp_path, np.zeros((1, 2, 2, 2), np.float32), [1, 1, 1], "cpu")
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("module", ["numpy._core.multiarray", "numpy.core.multiarray"], ids=["numpy-2", "numpy-1"])
+def test_fold_weights_reads_the_numpy_scores_nnunet_logged(tmp_path, module):
+    """Every pinned nnU-Net checkpoint but one holds these, under the module name of the NumPy that wrote it."""
+    path = saved_checkpoint(tmp_path, {"ema_fg_dice": [np.float64(0.5)]})
+    with zipfile.ZipFile(path) as bundle:
+        files = {name: bundle.read(name) for name in bundle.namelist()}
+    with zipfile.ZipFile(path, "w") as bundle:
+        for name, value in files.items():
+            if name.endswith("data.pkl"):
+                assert b"cnumpy._core.multiarray\nscalar\n" in value
+                value = value.replace(b"cnumpy._core.multiarray\n", f"c{module}\n".encode())
+            bundle.writestr(name, value)
+    [fold] = nnunet_worker.fold_weights(replace(nnunet_models.MODELS["mrsegmentator"], folds=(0,)), tmp_path)
+    assert fold["trainer_name"] == "nnUNetTrainer" and fold["network_weights"]["layer.weight"].tolist() == [0, 1, 2, 3]
 
 
 def test_totalspineseg_is_offered_on_mr_only_needs_its_first_network_and_names_its_port(tmp_path, monkeypatch):

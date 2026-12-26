@@ -331,7 +331,8 @@ def _color(description, number):
     try:
         from highdicom.color import CIELabColor
 
-        rgb = CIELabColor.from_dicom_value([int(v) for v in value]).to_rgb()
+        # Clipped, because colours from highdicom before 0.29 can fall outside sRGB, and a colour must not block a mask.
+        rgb = CIELabColor.from_dicom_value([int(v) for v in value]).to_rgb(clip=True)
         return "#" + "".join(f"{int(v):02x}" for v in rgb)
     except (TypeError, ValueError, OverflowError):
         raise _error("DICOM SEG has an invalid recommended segment color") from None

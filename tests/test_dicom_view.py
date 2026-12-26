@@ -280,6 +280,21 @@ def test_identity_elements_are_exact_copies_of_the_source_even_when_odd(tmp_path
     assert {keyword: str(ds[keyword].value) for keyword in tags} == tags
 
 
+def test_no_other_patient_or_study_element_leaves_the_source(tmp_path):
+    tags = dict(
+        PatientComments="SYNTHETIC COMMENT",
+        OtherPatientNames="SYNTHETIC^ALIAS",
+        PatientAge="050Y",
+        PatientWeight="70",
+        AdditionalPatientHistory="SYNTHETIC HISTORY",
+        Occupation="SYNTHETIC",
+        PhysiciansOfRecord="SYNTHETIC^PHYSICIAN",
+    )
+    _, ds, source = export(tmp_path, **tags)
+    assert all(keyword in source for keyword in tags)
+    assert not [keyword for keyword in tags if keyword in ds]
+
+
 def test_missing_type_two_elements_stay_empty_and_are_not_invented(tmp_path):
     _, ds, _ = export(tmp_path, StudyDate=None, StudyTime=None, AccessionNumber=None, StudyID=None, PatientSex=None, PatientBirthDate=None)
     for keyword in ("StudyDate", "StudyTime", "AccessionNumber", "StudyID", "PatientSex", "PatientBirthDate"):

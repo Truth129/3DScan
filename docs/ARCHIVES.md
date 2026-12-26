@@ -31,7 +31,7 @@ Import, Add series, launch links and archiving were tested on these, with synthe
 
 | Archive                         | `SCAN3D_DICOMWEB_URL`                              | Notes                                                                                                |
 | ------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Orthanc 1.13.0, DICOMweb plugin | `http://<host>:8042/dicom-web`                     | Keeps the first copy of a SOP stored twice. Use the [Orthanc integration](ORTHANC.md) where you can. |
+| Orthanc 1.13.1, DICOMweb plugin | `http://<host>:8042/dicom-web`                     | Keeps the first copy of a SOP stored twice. Use the [Orthanc integration](ORTHANC.md) where you can. |
 | dcm4chee-arc 5.35.2             | `http://<host>:8080/dcm4chee-arc/aets/DCM4CHEE/rs` | Gives an issuer to a patient ID stored without one, so archived copies verify as re-encoded.         |
 
 Other archives are untested. Run `scan3d archive-check` on them first.
@@ -110,7 +110,7 @@ there with C-STORE. Cases from Orthanc keep sending through Orthanc.
 - A destination whose AE title, host, port or TLS changes after a send is queued is not sent to.
 - No send needs the DICOMweb archive, but each needs archive access on the account.
 
-Tested with pynetdicom and Orthanc 1.13.0 as receivers, on synthetic data only.
+Tested with pynetdicom and Orthanc 1.13.1 as receivers, on synthetic data only.
 
 ## Launch links
 

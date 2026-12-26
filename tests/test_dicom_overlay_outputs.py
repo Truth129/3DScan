@@ -77,7 +77,7 @@ def fake_converter(monkeypatch, write):
     def run(command, **kwargs):
         output = Path(command[command.index("-o") + 1])
         write(output)
-        return SimpleNamespace(returncode=0, stdout=b"dcm2niix version v1.0.20250506", stderr=b"")
+        return SimpleNamespace(returncode=0, stdout=b"dcm2niix version v1.0.20261029", stderr=b"")
 
     monkeypatch.setattr(dicom.subprocess, "run", run)
 
@@ -103,6 +103,37 @@ def test_proven_multiple_overlay_groups_are_recorded_without_altering_reference(
     ]
     assert all(Path(p).read_bytes() == content for p, content in before.items())
     assert not list(reference.parent.glob("*ROI*"))  # Source DICOM retains the original annotation.
+
+
+@pytest.mark.parametrize("contrast", ["water", "fat", "inphase", "outphase"])
+def test_a_philips_dixon_name_does_not_hide_its_overlay(tmp_path, monkeypatch, contrast):
+    files = sources(tmp_path / "source")
+
+    def write(output):
+        save_image(output / f"reference_{contrast}.nii.gz")
+        save_image(output / f"reference_{contrast}_ROI1.nii.gz", np.ones(SHAPE, np.uint8))
+
+    fake_converter(monkeypatch, write)
+    reference = dicom.convert_series(files, tmp_path / "converted")
+    assert reference.name == "reference.nii.gz"
+    np.testing.assert_array_equal(nib.load(reference).dataobj, np.full(SHAPE, 75, np.int16))
+    (ignored,) = json.loads((reference.parent / "conversion.json").read_text())["ignored_outputs"]
+    assert ignored["file"] == f"reference_{contrast}_ROI1.nii.gz" and ignored["overlay_group"] == "6000"
+
+
+@pytest.mark.parametrize("extra", ["reference.nii.gz", "reference_fat.nii.gz", "reference_fat_ROI1.nii.gz", "reference_ROI1.nii.gz"])
+def test_a_second_contrast_beside_an_overlay_is_still_refused(tmp_path, monkeypatch, extra):
+    files = sources(tmp_path / "source")
+
+    def write(output):
+        save_image(output / "reference_water.nii.gz")
+        save_image(output / "reference_water_ROI1.nii.gz", np.ones(SHAPE, np.uint8))
+        save_image(output / extra, np.ones(SHAPE, np.uint8) if "ROI" in extra else None)
+
+    fake_converter(monkeypatch, write)
+    with pytest.raises(ValueError, match="exactly one"):
+        dicom.convert_series(files, tmp_path / "converted")
+    assert not (tmp_path / "converted" / "reference.nii.gz").exists()
 
 
 @pytest.mark.parametrize(

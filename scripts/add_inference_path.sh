@@ -241,9 +241,7 @@ A re-run leaves an environment that equals the lock alone, and needs no network 
 Anything else, such as an install that did not finish, is rebuilt from empty, from what uv has
 already fetched where it can. A finished environment waits for an empty queue, and stays until
 a trial has fetched and built all that the rebuild needs, then done it again with no network.
-uv checks a package's hash when it fetches it, not when it reuses its cache, and there is one
-gap: acvl-utils is published only as source, and the tools that build it are fetched without
-hashes.
+uv checks a package's hash when it fetches it, not when it reuses its cache.
 
 It will not touch any other Python environment, the viewer, the DICOM converter,
 TotalSegmentator's settings, scan3d.env or the running app, and it does not install a Python.
@@ -325,8 +323,6 @@ else
   cd "$root"
   "$uv" venv --python "$interpreter" --allow-existing "$venv" ||
     stopped 'The environment could not be created.'
-  # --require-hashes covers what is installed, and acvl-utils's build requirements are outside
-  # it: it has no wheel, and they come from the index unhashed.
   "$uv" pip sync "${offline[@]}" --python "$python" --require-hashes "$lock" ||
     stopped 'The install did not finish, so no GPU check ran.'
   echo 'The last install finished.' >"$finished"

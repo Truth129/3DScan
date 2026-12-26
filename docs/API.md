@@ -1694,7 +1694,8 @@ which is the view as shown, analysis drawings and their labels included.
 **Identity.**
 
 - Patient and study elements, with `IssuerOfPatientID` and `Laterality` when present, are copied
-  exactly from the source headers, which must agree on one patient, study and series.
+  exactly from the source headers, which must agree on one patient, study and series. Others, such as
+  `PatientAge` and `PatientComments`, are left out.
 - The job fails if the revision, reference image, source manifest or PNG hash change after enqueue.
 - Orthanc's patient ID for the source study must equal the instance's, or nothing is stored.
 - After upload, Orthanc's parent study must be the source study, or the job fails before C-STORE and

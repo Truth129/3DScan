@@ -65,6 +65,26 @@ def test_import_exact_separate_masks_names_colors_and_source_identity(fixture):
     assert {p: hash_file(p) for p in before} == before
 
 
+def test_a_color_no_screen_can_show_takes_the_nearest_one(fixture):
+    # 3DScan 0.5.0 wrote these for #00ff00 and #0000ff, against another white point.
+    def change(ds):
+        ds.SegmentSequence[0].RecommendedDisplayCIELabValue = [57498, 10747, 54274]
+        ds.SegmentSequence[1].RecommendedDisplayCIELabValue = [21170, 53250, 5175]
+
+    modify(fixture, change)
+    structures = run(fixture)
+    assert [entry["color"] for entry in structures] == ["#00ff00", "#5b00ff"]
+    for index, entry in enumerate(structures):
+        np.testing.assert_array_equal(nib.load(entry["mask_file"]).dataobj, fixture["truth"][..., index])
+
+
+def test_a_malformed_color_is_still_refused(fixture):
+    modify(fixture, lambda ds: setattr(ds.SegmentSequence[0], "RecommendedDisplayCIELabValue", [57498, 10747]))
+    with pytest.raises(ValueError, match="invalid recommended segment color"):
+        run(fixture)
+    assert not fixture["output"].exists()
+
+
 @pytest.mark.parametrize("format_number", [lambda number: f"{number:06d}", lambda number: f"+{number}"])
 def test_valid_integer_string_frame_counts_preserve_masks(fixture, format_number):
     modify(fixture, lambda ds: setattr(ds, "NumberOfFrames", format_number(int(ds.NumberOfFrames))))

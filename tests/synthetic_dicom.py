@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from io import BytesIO
+import struct
 from uuid import uuid4
 
 import numpy as np
@@ -88,6 +89,48 @@ def dicom_bytes(series_number: int, index: int, *, complete: bool = True) -> byt
     stream = BytesIO()
     ds.save_as(stream, enforce_file_format=True)
     return stream.getvalue()
+
+
+def lossless_jpeg(pixels, *, predictor=1, restart=0) -> bytes:
+    """A 16-bit lossless JPEG with a choice of predictor and restart interval, which GDCM's encoder does not give."""
+
+    def segment(marker, body):
+        return bytes([0xFF, marker]) + struct.pack(">H", len(body) + 2) + body
+
+    rows, columns = pixels.shape
+    values = pixels.astype(np.uint16).astype(int).tolist()
+    coded, bits, line = b"", "", 0
+    for row in range(rows):
+        if restart and row and row * columns % restart == 0:
+            bits += "1" * (-len(bits) % 8)
+            coded += int(bits, 2).to_bytes(len(bits) // 8, "big").replace(b"\xff", b"\xff\x00") + bytes([0xFF, 0xD0 + (row * columns // restart - 1) % 8])
+            bits, line = "", row
+        for column in range(columns):
+            left, above, corner = values[row][column - 1], values[row - 1][column], values[row - 1][column - 1]
+            if row == line:
+                guess = left if column else 1 << 15
+            elif not column:
+                guess = above
+            else:
+                guess = (left, above, corner, left + above - corner, left + (above - corner >> 1), above + (left - corner >> 1), left + above >> 1)[
+                    predictor - 1
+                ]
+            difference = (values[row][column] - guess + 32767) % 65536 - 32767
+            size = abs(difference).bit_length() if difference != 32768 else 16
+            bits += f"{size:05b}"  # Every size has a five-bit code, its own value.
+            if 0 < size < 16:
+                bits += f"{difference if difference > 0 else difference + (1 << size) - 1:0{size}b}"
+    bits += "1" * (-len(bits) % 8)
+    coded += int(bits, 2).to_bytes(len(bits) // 8, "big").replace(b"\xff", b"\xff\x00")
+    return (
+        b"\xff\xd8"
+        + segment(0xC3, struct.pack(">BHHB3B", 16, rows, columns, 1, 1, 0x11, 0))
+        + segment(0xC4, bytes([0, 0, 0, 0, 0, 17, *[0] * 11, *range(17)]))
+        + (segment(0xDD, struct.pack(">H", restart)) if restart else b"")
+        + segment(0xDA, bytes([1, 1, 0, predictor, 0, 0]))
+        + coded
+        + b"\xff\xd9"
+    )
 
 
 def validate_decimal_strings(dataset):

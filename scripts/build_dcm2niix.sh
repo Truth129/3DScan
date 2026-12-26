@@ -5,8 +5,8 @@ SCAN3D_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export SCAN3D_ROOT
 cd "$SCAN3D_ROOT"
 
-version=1.0.20250506
-expected_sha512=1954cc4229478bee69bb0382c90a5c212da4b632fd8f6a5aeb8342d1fa8ac704c83313ecae8cf7b00f6cd8614cc3826a7aefa0209c2633f8ef3c0f1c4b367e3e
+version=1.0.20261029
+expected_sha512=2153d1fbe01fd9c62b219201d289595bd474dc2cd399e9eafa42384369f725a49dcf745791100b2e2fdc08e348ca259b97615162303ec02c129bf36a20e93018
 for dependency in cmake c++ pkg-config sha512sum; do
   if ! command -v "$dependency" >/dev/null; then
     echo "Missing $dependency. Install a C++ compiler, cmake, pkg-config, and the OpenJPEG and zlib development packages." >&2

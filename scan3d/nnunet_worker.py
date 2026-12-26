@@ -101,9 +101,10 @@ def free_memory():
 def export_threads(configuration, source_spacing, target_spacing, voxels):
     """How many channels to resample at once, within a quarter of the free memory.
 
-    Each resampling holds nnU-Net's float64 temporaries: about 11 bytes per output voxel,
-    or about 80 on its separate-z path (an mgrid and a coordinate map), measured on
-    nnU-Net 2.8.1, so this budgets 16 and 96. An unknown function or free memory gives one.
+    Each resampling holds nnU-Net's temporaries: 7 to 15 bytes per output voxel, or 4 to 16 on
+    its separate-z path, measured on nnU-Net 2.9.2, and more as the network's grid outgrows the
+    output's. This budgets 16 and 96, chosen for the larger temporaries before 2.9. An unknown
+    function counts as separate z, and unknown free memory gives one.
     """
     from nnunetv2.preprocessing.resampling.default_resampling import ANISO_THRESHOLD, determine_do_sep_z_and_axis
 
@@ -190,11 +191,12 @@ def check_labels(model, labels, has_regions, regions_class_order):
 
 def fold_weights(model, model_folder):
     """Each fold's checkpoint in turn, loaded only when asked for, so folds are never all in memory at once."""
-    import torch
+    from nnunetv2.utilities.serialization import torch_load_restricted
 
     for fold in model.folds:
-        # A pickle, checked against its pin before this child started.
-        checkpoint = torch.load(Path(model_folder) / f"fold_{fold}" / model.checkpoint, map_location="cpu", weights_only=False)
+        # A pickle, checked against its pin before this child started. This, nnU-Net's own loader for old
+        # checkpoints, rebuilds only tensors, plain data and NumPy scalars, and refuses a file that asks for more.
+        checkpoint = torch_load_restricted(str(Path(model_folder) / f"fold_{fold}" / model.checkpoint), map_location="cpu")
         kept = {key: checkpoint.get(key) for key in ("network_weights", "trainer_name", "init_args", "inference_allowed_mirroring_axes")}
         del checkpoint
         yield kept

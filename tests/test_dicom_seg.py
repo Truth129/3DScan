@@ -482,6 +482,24 @@ def test_classic_mr_source_exports_exact_masks(mr_fixture):
     assert {item.ReferencedSOPClassUID for item in seg.ReferencedSeriesSequence[0].ReferencedInstanceSequence} == {pydicom.uid.MRImageStorage}
 
 
+@pytest.mark.parametrize("excess", ["1.0000001", "1.00004"])
+def test_a_direction_cosine_rounded_past_one_still_exports_exact_masks(fixture, excess):
+    # Import accepts these within its 1e-4 tolerance, so export must too, and must write a valid cosine.
+    for image, path in zip(fixture["images"], fixture["paths"], strict=True):
+        image.ImageOrientationPatient = [*list(image.ImageOrientationPatient)[:4], excess, 0]
+        image.save_as(path, enforce_file_format=True)
+    instance = export(fixture).files[0]
+    seg = pydicom.dcmread(instance.path)
+    written = seg.SharedFunctionalGroupsSequence[0].PlaneOrientationSequence[0].ImageOrientationPatient
+    assert [float(value) for value in written[3:]] == [0, 1, 0]
+    fixture["images"] = [pydicom.dcmread(path) for path in fixture["paths"]]
+    for image in fixture["images"]:
+        image.ImageOrientationPatient = list(written)
+    for entry in instance.segments:
+        _, pixels = independent_pixels(instance.path, fixture["images"], entry.segment_number)
+        np.testing.assert_array_equal(pixels, fixture["truth"][..., 1 if entry.structure_id == "block" else 0])
+
+
 @pytest.mark.parametrize("problem", ["patient", "frame", "source_class", "modality", "orientation", "duplicate", "irregular"])
 def test_inconsistent_or_unsupported_sources_are_rejected(fixture, problem):
     path = fixture["paths"][2]

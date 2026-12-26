@@ -2,6 +2,7 @@ from io import BytesIO
 from pathlib import Path
 import json
 import struct
+import subprocess
 import sys
 import shutil
 from types import SimpleNamespace
@@ -19,9 +20,10 @@ from scipy import ndimage as ndi
 from scipy.spatial import cKDTree
 import pydicom
 from pydicom.dataset import FileDataset, FileMetaDataset
-from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, JPEG2000Lossless, generate_uid
-from pydicom.encaps import encapsulate
+from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, JPEG2000Lossless, JPEGBaseline8Bit, JPEGLossless, JPEGLosslessSV1, RLELossless, generate_uid
+from pydicom.encaps import encapsulate, generate_frames
 import pytest
+from synthetic_dicom import lossless_jpeg
 
 from scan3d import dicom, imaging, review_volume, segmentation, slicer_io, surfaces
 
@@ -588,6 +590,176 @@ def test_dicom_codec_fallback_preserves_original_bytes_hu_and_oblique_geometry(t
     assert manifest["normalizer"]["resampled"] is manifest["normalizer"]["recompressed"] is False
     assert "/private" not in json.dumps(manifest)
     assert "OpenJPEG failed" in (output / "dcm2niix.log").read_text() and "Normalized retry" in (output / "dcm2niix.log").read_text()
+
+
+def encapsulated_sources(tmp_path, syntax, *, has_bot):
+    """Two 12-bit slices in a codec whose cut frames the converter decodes without an error."""
+    import gdcm
+
+    files = conversion_sources(tmp_path)
+    for index, name in enumerate(files):
+        ds = pydicom.dcmread(name)
+        ds.InstanceNumber, ds.Rows, ds.Columns = index + 1, 40, 56
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 12, 11, 0
+        rows, columns = np.indices((40, 56))
+        ds.PixelData = ((rows * 41 + columns * 7 + index * 300) % 4096).astype("<u2").tobytes()
+        ds["PixelData"].VR = "OW"
+        ds.save_as(name, enforce_file_format=True)
+        reader, change, writer = gdcm.ImageReader(), gdcm.ImageChangeTransferSyntax(), gdcm.ImageWriter()
+        reader.SetFileName(str(name))
+        assert reader.Read()
+        change.SetTransferSyntax(gdcm.TransferSyntax(gdcm.TransferSyntax.GetTSType(str(syntax))))
+        change.SetInput(reader.GetImage())
+        assert change.Change()
+        encoded = tmp_path / "encoded.dcm"
+        writer.SetFileName(str(encoded))
+        writer.SetFile(reader.GetFile())
+        writer.SetImage(change.GetOutput())
+        assert writer.Write()
+        # Take only the pixels: this writer also stamps each file with its own study time.
+        ds.file_meta.TransferSyntaxUID, ds.PixelData = syntax, pydicom.dcmread(encoded).PixelData
+        ds["PixelData"].VR, ds["PixelData"].is_undefined_length = "OB", True
+        ds.save_as(name, enforce_file_format=True)
+        rewrite_frame(name, lambda frame: frame, has_bot=has_bot)
+    return files
+
+
+def rewrite_frame(name, change, *, has_bot):
+    ds = pydicom.dcmread(name)
+    ds.PixelData = encapsulate([change(next(generate_frames(ds.PixelData, number_of_frames=1)))], has_bot=has_bot)
+    ds["PixelData"].is_undefined_length = True
+    ds.save_as(name, enforce_file_format=True)
+
+
+@pytest.mark.parametrize("has_bot", [True, False])
+@pytest.mark.parametrize("syntax", [JPEGLosslessSV1, JPEGLossless, RLELossless], ids=["sv1", "process14", "rle"])
+def test_a_cut_compressed_frame_is_refused_before_the_converter_can_fill_it_in(tmp_path, monkeypatch, syntax, has_bot):
+    files = encapsulated_sources(tmp_path, syntax, has_bot=has_bot)
+    rewrite_frame(files[1], lambda frame: frame[: len(frame) * 9 // 10], has_bot=has_bot)
+    before = [Path(name).read_bytes() for name in files]
+    monkeypatch.setattr(dicom.subprocess, "run", lambda *args, **kwargs: pytest.fail("must refuse before converting"))
+    with pytest.raises(ValueError, match="cut short") as error:
+        dicom.convert_series(files, tmp_path / "converted")
+    assert str(tmp_path) not in str(error.value)
+    assert not (tmp_path / "converted" / "reference.nii.gz").exists()
+    assert [Path(name).read_bytes() for name in files] == before
+
+
+@pytest.mark.skipif(not shutil.which("dcm2niix"), reason="Native dcm2niix is not installed")
+@pytest.mark.parametrize("has_bot", [True, False])
+@pytest.mark.parametrize("syntax", [JPEGLosslessSV1, JPEGLossless, RLELossless], ids=["sv1", "process14", "rle"])
+def test_whole_compressed_frames_convert_to_the_exact_source_values(tmp_path, syntax, has_bot):
+    if syntax == RLELossless and has_bot:
+        banner = subprocess.run(["dcm2niix", "--version"], capture_output=True, text=True).stdout
+        if int(re.search(r"v1\.0\.(\d{8})", banner).group(1)) < 20261029:
+            pytest.skip("Older converters cannot read RLE with an offset table; scripts/build_dcm2niix.sh builds one that can")
+    files = encapsulated_sources(tmp_path, syntax, has_bot=has_bot)
+    values = np.asanyarray(nib.load(dicom.convert_series(files, tmp_path / "converted")).dataobj)
+    slope, intercept = (float(pydicom.dcmread(files[0]).get(name, default)) for name, default in (("RescaleSlope", 1), ("RescaleIntercept", 0)))
+    rows, columns = np.indices((40, 56))
+    for index in range(len(files)):
+        stored = (rows * 41 + columns * 7 + index * 300) % 4096
+        np.testing.assert_array_equal(values[:, ::-1, index].T, stored * slope + intercept)
+
+
+def thumbnail(frame):
+    """The frame with an application segment that holds a whole small JPEG of its own, as Exif does."""
+    body = b"Exif\0\0\xff\xd8\xff\xdb\x00\x04\x00\x00\xff\xd9"
+    return frame[:2] + b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body + frame[2:]
+
+
+def test_a_cut_frame_is_refused_although_its_thumbnail_ends_whole(tmp_path):
+    files = encapsulated_sources(tmp_path, JPEGLosslessSV1, has_bot=True)
+    rewrite_frame(files[1], lambda frame: thumbnail(frame)[: len(frame) * 9 // 10], has_bot=True)
+    with pytest.raises(ValueError, match="cut short"):
+        dicom.convert_series(files, tmp_path / "converted")
+
+
+@pytest.mark.parametrize("cut", [0, 40], ids=["whole", "cut"])
+def test_every_frame_split_over_fragments_is_checked_without_an_offset_table(tmp_path, cut):
+    files = encapsulated_sources(tmp_path, JPEGLosslessSV1, has_bot=False)
+    first, second = (next(generate_frames(pydicom.dcmread(name).PixelData, number_of_frames=1)) for name in files)
+    first = first[: len(first) - cut]
+    ds = pydicom.dcmread(files[0])
+    ds.NumberOfFrames = 2
+    # Each fragment is encapsulated as a frame of its own, and nothing says which frame it belongs to.
+    ds.PixelData = encapsulate([part for frame in (first, second) for part in (frame[:1000], frame[1000:])], has_bot=False)
+    ds["PixelData"].is_undefined_length = True
+    ds.save_as(files[0], enforce_file_format=True)
+    items = [(Path(files[0]), dicom._read(files[0]))]
+    if cut:
+        with pytest.raises(ValueError, match="cut short"):
+            dicom._check_whole_frames(items)
+    else:
+        dicom._check_whole_frames(items)
+
+
+@pytest.mark.parametrize("cut", [0, 3], ids=["whole", "cut"])
+def test_a_lossy_frame_that_lost_only_its_last_bits_is_refused(tmp_path, cut):
+    """dcm2niix refuses most cut lossy JPEG, but fills in the last block without an error when only its end is gone."""
+    files = encapsulated_sources(tmp_path, JPEGLosslessSV1, has_bot=True)
+    coded = BytesIO()
+    # Restart intervals, which the converter reads in lossy JPEG, unlike in lossless.
+    Image.fromarray((np.indices((40, 56)).sum(axis=0) * 3 % 256).astype(np.uint8)).save(coded, "JPEG", restart_marker_blocks=7)
+    frame = thumbnail(coded.getvalue())
+    for name in files:
+        ds = pydicom.dcmread(name)
+        ds.file_meta.TransferSyntaxUID = JPEGBaseline8Bit
+        ds.PixelData = encapsulate([frame[: len(frame) - cut]])
+        ds["PixelData"].is_undefined_length = True
+        ds.save_as(name, enforce_file_format=True)
+    items = [(Path(name), dicom._read(name)) for name in files]
+    if cut:
+        with pytest.raises(ValueError, match="cut short"):
+            dicom._check_whole_frames(items)
+    else:
+        assert dicom._check_whole_frames(items) is False
+
+
+def without_end_marker(name):
+    rewrite_frame(name, lambda frame: frame[: frame.rindex(b"\xff\xd9")], has_bot=True)
+
+
+def without_delimiter(name):
+    Path(name).write_bytes(Path(name).read_bytes().removesuffix(b"\xfe\xff\xdd\xe0\0\0\0\0"))
+
+
+@pytest.mark.skipif(not shutil.which("dcm2niix"), reason="Native dcm2niix is not installed")
+@pytest.mark.parametrize(
+    "change", [without_end_marker, without_delimiter, lambda name: rewrite_frame(name, thumbnail, has_bot=True)], ids=["end-marker", "delimiter", "thumbnail"]
+)
+def test_a_series_whose_frames_hold_every_sample_is_not_refused(tmp_path, change):
+    files = encapsulated_sources(tmp_path, JPEGLosslessSV1, has_bot=True)
+    before = np.asanyarray(nib.load(dicom.convert_series(files, tmp_path / "before")).dataobj)
+    for name in files:
+        change(name)
+    np.testing.assert_array_equal(nib.load(dicom.convert_series(files, tmp_path / "after")).dataobj, before)
+
+
+@pytest.mark.skipif(not shutil.which("dcm2niix"), reason="Native dcm2niix is not installed")
+@pytest.mark.parametrize(
+    "options", [{"predictor": 5}, {"predictor": 6}, {"predictor": 7}, {"restart": 56}], ids=lambda options: "-".join(map(str, *options.items()))
+)
+def test_lossless_jpeg_the_converter_misreads_is_decoded_independently(tmp_path, options):
+    """dcm2niix 1.0.20261029 gets signed 16-bit slices wrong with predictors 5 to 7, silently, and refuses restart intervals."""
+    files = conversion_sources(tmp_path)
+    rows, columns = np.indices((40, 56))
+    truth = np.stack([np.where((rows - 20) ** 2 + (columns - 28) ** 2 < 200, 40 + index, -1000) + (rows * 3 + columns) % 5 for index in range(2)])
+    for index, name in enumerate(files):
+        ds = pydicom.dcmread(name)
+        ds.InstanceNumber, ds.Rows, ds.Columns = index + 1, 40, 56
+        ds.SamplesPerPixel, ds.PhotometricInterpretation = 1, "MONOCHROME2"
+        ds.BitsAllocated, ds.BitsStored, ds.HighBit, ds.PixelRepresentation = 16, 16, 15, 1
+        ds.file_meta.TransferSyntaxUID, ds.PixelData = JPEGLossless, encapsulate([lossless_jpeg(truth[index], **options)])
+        ds["PixelData"].VR, ds["PixelData"].is_undefined_length = "OB", True
+        ds.save_as(name, enforce_file_format=True)
+    output = tmp_path / "converted"
+    values = np.asanyarray(nib.load(dicom.convert_series(files, output)).dataobj)
+    ds = pydicom.dcmread(files[0])
+    expected = truth * float(ds.get("RescaleSlope", 1)) + float(ds.get("RescaleIntercept", 0))
+    np.testing.assert_array_equal(values[:, ::-1].transpose(2, 1, 0), expected)
+    assert json.loads((output / "conversion.json").read_text())["normalizer"]["name"] == "pydicom-gdcm"
 
 
 @pytest.mark.parametrize(
