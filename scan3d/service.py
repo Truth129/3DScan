@@ -566,6 +566,10 @@ class Service:
         # a new CT volume. Its immutable generation authorizes the mask paths.
         if revision_id.startswith("review-"):
             return self.reviews.candidate_revision(case_id, revision_id)
+        if revision_id.startswith("lesion-"):
+            from .lesion_search import candidate_revision
+
+            return candidate_revision(self, case_id, revision_id)
         return self.store.revision(case_id, revision_id)
 
     def _analyze(self, ct, structure, geometry, on_decoded=None):
@@ -668,6 +672,12 @@ class Service:
 
                 # As coronary analysis: a research result beside the revision.
                 run_report(self, job)
+                return
+            elif job["kind"] == "lesion_search":
+                from .lesion_search import run as run_lesion_search
+
+                # As the two above. It releases the review worker itself, and only for a model it has to run.
+                run_lesion_search(self, job)
                 return
             elif job["kind"] == "refine":
                 revision = self._refine(job)
@@ -859,25 +869,17 @@ class Service:
         atomic_json(directory / "revision.json", result)
         return result
 
-    def _segment(self, job):
-        from . import segmentation
-        from .segmentation_options import normalize_options, run_source
+    def _inference(self, job, ct, profile, options, modality, *, allow_empty=False, before_run=None):
+        """A segmentation run's masks and manifest, and whether an earlier run of this case gave them.
 
-        parent = self.store.revision(job["case_id"], job["payload"]["revision_id"])
-        if self.store.get("cases", job["case_id"]).get("active_revision_id") != parent["id"]:
-            raise ValueError("The active revision changed; start segmentation from the current image")
-        ct = Path(parent["ct_file"])
-        acquisition = parent.get("acquisition") or {}
-        profile = acquisition.get("profile", "chest_abdomen")
-        reference = self.store.resolve_reference(parent)
-        if "segmentation" not in reference["capabilities"]:
-            raise ValueError("This source image does not support segmentation")
-        if job["payload"].get("reference_image_id", reference["id"]) != reference["id"]:
-            raise ValueError("Segmentation job belongs to another reference image")
-        options = normalize_options(profile, job["payload"]["options"], modality=reference["modality"])
+        With `allow_empty`, a run that marked nothing is kept and reused as an answer. Without it, one
+        is run again, and refused as before. `before_run` is called only when a model has to run.
+        """
+        from . import segmentation
+
         case_dir = self.store.case_dir(job["case_id"])
         self.stage(job, "Checking selected task, settings and reusable model outputs")
-        source_options = {"modality": reference["modality"]} if reference["modality"] != "CT" else {}
+        source_options = {"modality": modality} if modality != "CT" else {}
         # Before the lookup, because a hit never reaches the device check. The default path passes
         # no keyword, so what it fingerprints and runs is what it always was.
         if inference_path := inference_paths.require(job.get("inference_path")):
@@ -901,7 +903,7 @@ class Service:
                 cache_record = json.loads(cached.read_text())
                 structures = cache_record["structures"]
                 if (
-                    not structures
+                    (not structures and not allow_empty)
                     or not all(Path(s["mask_file"]).is_file() and Path(s.get("probability_file", s["mask_file"])).is_file() for s in structures)
                     or not fingerprint["weights_complete"]
                     or cache_record["model_fingerprint"]["digest"] != fingerprint["digest"]
@@ -914,12 +916,34 @@ class Service:
         reused = cached.exists()
         if not reused:
             inference.mkdir(parents=True, exist_ok=True)
+            if before_run:
+                before_run()
+            if allow_empty:
+                source_options["allow_empty"] = True
             structures = segmentation.segment(
                 ct, inference, profile, lambda name: self.stage(job, name), lambda: self.cancelled(job), options=options, **source_options
             )
             self.check_cancel(job)
             run_manifest = json.loads((inference / "inference.json").read_text())
             atomic_text(cached, json.dumps({"structures": structures, "model_fingerprint": run_manifest["model_fingerprint"], "manifest": run_manifest}))
+        return structures, run_manifest, reused
+
+    def _segment(self, job):
+        from .segmentation_options import normalize_options, run_source
+
+        parent = self.store.revision(job["case_id"], job["payload"]["revision_id"])
+        if self.store.get("cases", job["case_id"]).get("active_revision_id") != parent["id"]:
+            raise ValueError("The active revision changed; start segmentation from the current image")
+        ct = Path(parent["ct_file"])
+        acquisition = parent.get("acquisition") or {}
+        profile = acquisition.get("profile", "chest_abdomen")
+        reference = self.store.resolve_reference(parent)
+        if "segmentation" not in reference["capabilities"]:
+            raise ValueError("This source image does not support segmentation")
+        if job["payload"].get("reference_image_id", reference["id"]) != reference["id"]:
+            raise ValueError("Segmentation job belongs to another reference image")
+        options = normalize_options(profile, job["payload"]["options"], modality=reference["modality"])
+        structures, run_manifest, reused = self._inference(job, ct, profile, options, reference["modality"])
         self.stage(job, "Checking masks and generating surfaces")
         from .segmentation_merge import REPLACEMENT_POLICY, merge_task_outputs
 

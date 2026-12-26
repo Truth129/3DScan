@@ -281,11 +281,11 @@ null for an empty mask. DICOM SEG structures also carry a `dicom_seg` provenance
   `archive_view_export` (DICOMweb), `direct_seg_export`, `direct_view_export` (C-STORE), the
   [report exports](#report-dicom-export) `orthanc_report_export`, `report_file_export`,
   `archive_report_export` and `direct_report_export`, `dicom_seg_import`, `coronary_analysis`,
-  `report` or `print_file_export` ([3D print file](#3d-print-file)).
+  `report`, `lesion_search` or `print_file_export` ([3D print file](#3d-print-file)).
   [ARCHITECTURE.md](ARCHITECTURE.md#jobs-and-lanes) lists the lanes.
 - `revision_id`: the new revision once committed, the exported one for an export, or the analysed
   one for a [coronary analysis](#coronary-analysis) or a [report](#measurement-reports), which
-  commit none.
+  commit none. A [lesion search](#lesion-search) commits none and leaves it `null`.
 - `delivery_started`: `true` once an export has started a send, through Orthanc or directly.
   Cancelling cannot then stop it.
 - `inference_path`: the [inference path](#inference-paths) frozen at queue time. `identity` is
@@ -353,6 +353,7 @@ relationship}`.
 | `GET /api/cases/{id}/jobs`, `/api/jobs/{id}/...`                                                                                                                                                       | A case's jobs, newest first; [Jobs](#jobs)                          |
 | `GET /api/cases/{id}/revisions`, `GET`, `PATCH .../revisions/{rid}`                                                                                                                                    | Revision history, one revision, set review status                   |
 | `/api/cases/{id}/reviews/...`                                                                                                                                                                          | [Correction drafts](#session-routes)                                |
+| `/api/cases/{id}/lesion-searches/...`, `.../lesion-searches.json`                                                                                                                                      | [Lesion search](#lesion-search)                                     |
 
 Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 
@@ -374,6 +375,7 @@ Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 | `POST .../reports/{report}/segment`                         | Segment the tasks a report still needs            | No              |
 | `GET .../reports/{report}/{analysis_id}`                    | One report result                                 | No              |
 | `GET .../reports/{report}/{analysis_id}/files/{name}`       | One picture of a report result                    | No              |
+| `GET .../lesion-sources`                                    | What a [lesion search](#lesion-search) can use    | No              |
 | `GET .../cinematic-reference`                               | Cardiac HU references                             | No              |
 | `GET .../slicer.zip`                                        | Slicer bundle                                     | No              |
 | `GET`, `POST .../export.html`                               | Offline HTML viewer                               | No              |
@@ -1238,6 +1240,98 @@ Reading rules:
 
 The result is saved in `cases/<case>/coronary/<key>/`, keyed by the code, image, masks and inputs.
 A later revision with the same masks reuses it.
+
+## Lesion search
+
+Research use only, not for diagnostic use. A `lesion_search` job reads one typed finding, collects
+the marks of every available source, and ranks them by how well they fit the text. It commits no
+revision. The approach follows LesionLink (arXiv:2612.26666), whose code is not released. This is a
+separate implementation with rules in place of its language model, and reproduces none of its
+results. [ARCHITECTURE.md](ARCHITECTURE.md#lesion-search) describes the matching.
+
+The typed text can hold patient details. It is kept in the search record and returned only by the
+routes below. No job, stage, log, file name, URL, error or download repeats it.
+
+**`GET .../revisions/{rid}/lesion-sources`** returns `{sources, anatomy, notice}`. Each source is
+`{id, name, kind, state, available, reason}`:
+
+- `totalsegmentator:<task>`, kind `model`: `liver_lesions`, `lung_nodules` and `kidney_cysts` on CT,
+  `liver_lesions_mr` on MR.
+- `voxtell`, kind `model`: asked a fixed phrase chosen by the organ and kind of lesion named.
+- `saved:<structure id>`, kind `saved`: any segment of the revision whose name says it is a lesion,
+  nodule, mass, cyst, tumour or similar.
+- `nnunet:<model id>`, kind `model`: an optional lesion model with no segment in the revision, listed
+  with `available: false`. A search does not run it. Run it from **Segment**, and its segment is then
+  a `saved` source.
+
+`state` is `waiting` for a source that can be chosen, `not_installed`, `not_run`, or `searched` when
+an optional model has already run on this scan and marked nothing. A model whose files are missing is
+listed as such, and a search never downloads one. `inference_paths` lists the GPUs a search can run
+on, as `GET /api/segmentation-options` does.
+
+**`POST /api/cases/{id}/lesion-searches`** takes `{revision_id, text, sources, anatomy,
+inference_path}`:
+
+- `text`: one finding, up to 500 printable characters.
+- `sources`: IDs from the route above, or `null` for every available one.
+- `anatomy`: `true` (the default) also segments the organs the text needs and the revision lacks,
+  only to name each candidate's place. They are not saved as segments.
+- `inference_path`: the GPU that every model of the search runs on, or none for the default device.
+  An unavailable one is refused, and one that has gone when the job starts fails the search by name.
+  It is ignored when no model runs.
+
+It returns `{search, job}`. A search with a model to run uses the GPU lane, and one of saved
+segments alone the CPU lane. A model's earlier output on this scan, from the same device, is reused.
+
+**`GET /api/cases/{id}/lesion-searches`** returns `{searches}`, newest first, each as below with
+`candidates` as a count in place of `result`. **`GET .../lesion-searches/{search_id}`** returns one:
+
+```text
+{id, case_id, revision_id, job_id, text, created_at, state, stage, error, sources, anatomy, result,
+ verdict, notice}
+```
+
+- `sources` and `anatomy`: `{id, name, kind, state, reason, marks, small, settings}`. `state` is
+  `waiting`, `searched`, `not_run`, `not_installed` or `failed`. One that fails leaves the others'
+  candidates standing. `small` counts marks under 3 voxels, which have no diameter and are not
+  listed. `settings` records the model, version, checkpoint digest, options, phrase and device. A
+  saved segment that is the same mask as a model's output, or whose marks all are a model's own, such
+  as a lesion kept from an earlier search, is `not_run`, so it is not counted twice.
+- `result`: `null` until the job completes, then `{facts, unread, unchecked, notes, slice_count,
+  candidates, software, completed_at}`. `unread` lists the words not understood, and `unchecked`
+  those a mask cannot confirm, such as "spiculated".
+- `candidates`: every one, best match first. None is left out for fitting badly.
+
+| Candidate field                       | Meaning                                                                          |
+| ------------------------------------- | -------------------------------------------------------------------------------- |
+| `rank`, `strength`                    | Place in the list from 1, and `strong`, `possible` or `weak`                     |
+| `sources`                             | Each source that marked it: `{source, slice_mm, volume_ml, shown}`               |
+| `slice_mm`, `longest_mm`, `volume_ml` | Longest diameter on an acquired slice and in 3D, and volume, of the `shown` mask |
+| `side`, `place`, `level`              | Patient's side, `midline` or `null` if unknown; organ or part; vertebra          |
+| `slice`, `slices`                     | Index of the slice with the longest diameter; the first and last                 |
+| `mean_hu`, `contrast_hu`              | CT only: mean, and mean less the median of a ring 3 to 8 mm around it            |
+| `centroid_ras`, `point_ras`           | Centroid, and the lesion's own voxel nearest it                                  |
+| `several`, `cut_off`                  | Looks like touching lesions; reaches the edge of the scan                        |
+| `checks`                              | `{kind, words, verdict}`: `fits`, `nearly`, `does_not_fit` or `not_checked`      |
+
+**`GET .../revisions/lesion-{search_id}-{rank}`** is a candidate alias: a read-only view of that
+candidate over the case's segments, for the routes marked **Yes** above. Its structure ID is
+`lesion:{search_id}-{rank}`. It has no surface model.
+
+**`POST .../lesion-searches/{search_id}/candidates/{rank}/draft`** takes `{revision_id, method}` and
+returns a [ReviewSession](#reviewsession) for a new segment that starts as the candidate's mask, with
+`seeded: true`. Nothing is saved until it is accepted. The accepted revision's `operation.seed` is
+`{type, search_id, rank, sources, mask_sha256}`.
+
+**`PUT .../lesion-searches/{search_id}/verdict`** takes `{outcome, rank, point_ras}`. `outcome` is
+`candidate` with the `rank` that was right, `none` with an optional `point_ras` where the lesion is,
+or `null` to withdraw. Every verdict is kept in order, and the last one counts.
+
+**`GET /api/cases/{id}/lesion-searches.json`** downloads the finished searches as
+`{format: "scan3d-lesion-searches-v1", notice, case_id, exported_at, searches}`, with sources,
+settings, candidates and verdicts. It leaves out the typed text and its words, saved segments' names,
+error texts and who gave a verdict. A `saved` source whose `settings.task` is `custom` was made by a
+reader, so leave it out when counting how often the models found a lesion.
 
 ## Measurement reports
 

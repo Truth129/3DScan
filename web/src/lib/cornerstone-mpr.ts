@@ -688,9 +688,17 @@ export class CornerstoneMPR {
   }
   private updateCrosshairs() {
     const name = this.libs.tools.CrosshairsTool.toolName;
-    // Passive keeps the lines and handles draggable while a left drag elsewhere windows.
-    if (this.crosshairsEnabled && !this.nativeReview) this.group!.setToolPassive(name);
-    else this.group!.setToolEnabled(name);
+    // Either call recomputes the tool's centre from the cameras and announces it. That is no move of the
+    // reader's, and passing it on put the crosshair back at the scan's centre while the views loaded.
+    const applying = this.applying;
+    this.applying = true;
+    try {
+      // Passive keeps the lines and handles draggable while a left drag elsewhere windows.
+      if (this.crosshairsEnabled && !this.nativeReview) this.group!.setToolPassive(name);
+      else this.group!.setToolEnabled(name);
+    } finally {
+      this.applying = applying;
+    }
   }
   setWindow(width: number, level: number) {
     if (this.disposed || !this.sourceVolume || !Number.isFinite(width) || width <= 0 || !Number.isFinite(level)) return;

@@ -15,6 +15,7 @@ socket pair, so nothing is unpickled, provenance stays JSON as SQLite stores
 it, and stdout/stderr stay free for native logs in the service journal:
 
     parent -> child  {"op": "predict", "id": N, "args": {...}}
+                     {"op": "find", "id": N, "args": {...}}
                      {"op": "cancel", "id": N}
                      {"op": "shutdown"}
     child -> parent  {"event": "ready", "pid": P, "protocol": 1}
@@ -208,6 +209,14 @@ class InteractiveWorker:
             "options": options,
             "stored": stored,
         }
+        return self._request("predict", args, progress, cancelled, inference_path)
+
+    def find(self, ct_path, phrase, output_path, progress, cancelled, *, inference_path=None):
+        """Every place VoxTell finds for one phrase, as a mask of its own, apart from any correction."""
+        args = {"ct_path": str(ct_path), "phrase": phrase, "output_path": str(output_path)}
+        return self._request("find", args, progress, cancelled, inference_path)
+
+    def _request(self, operation, args, progress, cancelled, inference_path):
         with self._lock:
             if cancelled():
                 raise SegmentationCancelled("nnInteractive correction was cancelled")
@@ -221,9 +230,9 @@ class InteractiveWorker:
                 self._shutdown()
             if self._child is None:
                 self._child = _Child(self.engine, inference_path)
-            return self._exchange(next(self._requests), args, progress, cancelled)
+            return self._exchange(next(self._requests), operation, args, progress, cancelled)
 
-    def _exchange(self, request, args, progress, cancelled):
+    def _exchange(self, request, operation, args, progress, cancelled):
         """Relay progress until the child answers; cancel cooperatively, then by force."""
         child, reason, deadline, sent, settled = self._child, None, None, False, False
         heard = time.monotonic()
@@ -231,7 +240,7 @@ class InteractiveWorker:
             while True:
                 if child.ready and not sent:
                     try:
-                        child.channel.send({"op": "predict", "id": request, "args": args}, timeout=STOP_SECONDS)
+                        child.channel.send({"op": operation, "id": request, "args": args}, timeout=STOP_SECONDS)
                     except OSError:
                         pass  # A lost child reports itself below.
                     sent = True
@@ -349,22 +358,32 @@ def _serve(channel, engine):
     threading.Thread(target=listen, name="scan3d-interactive-channel", daemon=True).start()
     channel.send({"event": "ready", "pid": os.getpid(), "protocol": PROTOCOL})
     while (message := requests.get()).get("op") != "shutdown":
-        if message.get("op") != "predict":
+        if message.get("op") not in ("predict", "find"):
             continue
         request, args = message.get("id"), message.get("args") or {}
+
+        def progress(text, request=request):
+            channel.send({"event": "progress", "id": request, "message": str(text)})
+
+        def stopped(request=request):
+            return cancelled[0] == request
+
         try:
-            provenance = engine.predict(
-                Path(args["ct_path"]),
-                Path(args["mask_path"]),
-                args["prompts"],
-                Path(args["output_path"]),
-                lambda text: channel.send({"event": "progress", "id": request, "message": str(text)}),
-                lambda: cancelled[0] == request,
-                args["session_key"],
-                batches=args.get("batches"),
-                options=args.get("options"),
-                stored=args.get("stored"),
-            )
+            if message["op"] == "find":
+                provenance = engine.find(Path(args["ct_path"]), args["phrase"], Path(args["output_path"]), progress, stopped)
+            else:
+                provenance = engine.predict(
+                    Path(args["ct_path"]),
+                    Path(args["mask_path"]),
+                    args["prompts"],
+                    Path(args["output_path"]),
+                    progress,
+                    stopped,
+                    args["session_key"],
+                    batches=args.get("batches"),
+                    options=args.get("options"),
+                    stored=args.get("stored"),
+                )
             channel.send({"event": "result", "id": request, "provenance": provenance})
         except Exception as exc:
             kind = "cancelled" if isinstance(exc, InterruptedError) else "invalid" if isinstance(exc, ValueError) else "failed"

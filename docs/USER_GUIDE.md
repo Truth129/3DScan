@@ -779,9 +779,10 @@ mask it took voxels from.
 ## Analysis
 
 The **Analysis** tab shows on any saved CT or MR revision, a scan with no segments included. Choose
-**Coronary FFR**, **Aorta**, **Pulmonary arteries**, **Spine fractures** or **Body stats** at its
-top; your browser remembers the choice. All but **Body stats** measure from the masks of the
-revision shown, so a corrected mask gives corrected numbers once you measure again.
+**Coronary FFR**, **Aorta**, **Pulmonary arteries**, **Spine fractures**, **Body stats** or
+[**Find a described lesion**](#find-a-described-lesion) at its top; your browser remembers the
+choice. All but the last two measure from the masks of the revision shown, so a corrected mask gives
+corrected numbers once you measure again.
 
 ## Aorta report
 
@@ -933,6 +934,63 @@ Each value comes from five models. **Range** is the lowest and highest of them; 
 how sure the models are. Predictions are best when the scan covers the chest and abdomen.
 
 **Copy table** and **DICOM…** work as for the aorta; the series holds the report page only.
+
+## Find a described lesion
+
+> **Research use only · not for diagnostic use.** The list covers only what the sources marked. A
+> lesion that none of them marked is not in it.
+
+Type one finding, such as `9 mm lesion in segment VI` or `the larger of two nodules in the right lower
+lobe`, and choose **Find lesion**. The installed lesion models, VoxTell and any lesion segments
+already in the revision each mark what they find, and the marks are ranked by how well they fit the
+text. The first search of a scan runs the models. Later ones reuse their marks.
+
+**Sources** shows what will run and why a model cannot. Optional lesion models, such as FLAMeS on MRI,
+take part once you have run them from **Segment**. **Segment missing organs** segments what the
+text needs to name each lesion's place, without saving it. With a second GPU set up, **Run on** chooses
+the one the models use, and starts at the one chosen for **Segment**.
+
+The best match is always first, even when it is weak:
+
+- **Strong match**: a size or rank and a place are stated, and everything fits.
+- **Possible match**: nothing contradicts it, but something is missing, nearly fits, could not be
+  checked or was not understood.
+- **Weak match**: something stated does not fit.
+
+Each row gives the size on the slice, the place and side, the slice, the sources that marked it, and
+which words fit. **Not understood** lists words that had no part in the match. Select a row to move
+the slices to that lesion and outline it, and select it again to hide it. Exports wait while a
+candidate shows, because it is not saved.
+
+- **Use this lesion** opens it under **Review segmentation** as a new segment that starts as the
+  lesion found. Refine it with AI assist, or save it as it is. Nothing is saved until **Save new
+  segment**, and earlier revisions never change.
+- **This is the right one** or **None of these** records your verdict with the search. After **None of
+  these**, put the crosshair on the lesion and choose **It is at the crosshair**. Choose the verdict
+  again to take it back.
+
+**Searches of this case** reopens earlier ones. **Download JSON** has the sources, versions,
+settings, candidates and verdicts, to count later how often each source found the lesion and how
+often the first suggestion was right. It leaves out the typed text.
+
+Limits:
+
+- It reads short English findings. "Subcapsular", "near the hilum" and similar words are listed as
+  not understood. Sizes can be in mm or cm, with a decimal point or comma.
+- Describe one lesion at a time. Two places in one finding are checked together, so neither lesion
+  fits, and the search says so.
+- Segment numbers in figures are the liver's unless a lung is named. Lung segments are listed as not
+  understood, and so are "T1" and "T2" where they are an MRI weighting.
+- A report's image number is not checked, because the prepared scan does not keep DICOM numbers.
+- If no source marked the lesion and a similar one lies nearby, the similar one can rank first as a
+  strong match. So can the wrong one when the text gives a wrong side or size.
+- With neither a paired organ nor a spine segmented, the side is unknown.
+- Outside a paired organ, the side is read from the spine and assumes the patient lies flat. With the
+  body rolled 30° or more, a lesion near the midline can be given the wrong side.
+- The 3D view draws a lesion's surface only once it is opened for correction.
+
+The idea is LesionLink's (arXiv:2612.26666), whose code is not released. This is 3DScan's own
+implementation, without a language model, and its results are not LesionLink's.
 
 ## Coronary CT-FFR
 

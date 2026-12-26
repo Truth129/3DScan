@@ -900,6 +900,36 @@ def test_full_resolution_adapter_retains_all_nonempty_outputs_and_retries(fixtur
     assert manifest["qc"]
 
 
+def test_a_run_that_marks_nothing_is_a_result_only_where_the_caller_says_so(fixture, tmp_path, monkeypatch):
+    """A segment run refuses it, and a lesion search counts it as this model's answer."""
+    ct_path, _, affine, ct, _ = fixture
+    monkeypatch.setattr(segmentation, "_resolve_device", lambda *_: {"selected_device": "cpu"})
+    monkeypatch.setattr(segmentation, "model_fingerprint", lambda *_: {"digest": "test", "weights_complete": True})
+    monkeypatch.setattr(segmentation.metadata, "version", lambda _: "test-pinned")
+
+    class Worker:
+        pid, returncode = None, 0
+
+        def __init__(self, command, **_):
+            save(Path(command[command.index("-o") + 1]) / "liver_lesions.nii.gz", np.zeros(ct.shape, np.uint8), affine)
+            report = {"device": "cpu", "fast": False, "fastest": False, "save_lowres": False, "classes": {"1": "liver_lesions"}, "runtime_seconds": 1}
+            Path(command[command.index("--report") + 1]).write_text(json.dumps(report))
+
+        def poll(self):
+            return 0
+
+    monkeypatch.setattr(segmentation.subprocess, "Popen", Worker)
+
+    def run(name, **options):
+        return segmentation.segment(ct_path, tmp_path / name, "abdomen", lambda _: None, lambda: False, {"tasks": ["liver_lesions"]}, **options)
+
+    with pytest.raises(RuntimeError, match="No nonempty structures"):
+        run("refused")
+    assert run("kept", allow_empty=True) == []
+    manifest = json.loads((tmp_path / "kept" / "inference.json").read_text())
+    assert (manifest["status"], manifest["structure_count"], manifest["empty_labels"]) == ("completed", 0, ["liver_lesions:liver_lesions"])
+
+
 def test_checkpoint_fingerprint_changes_when_weight_bytes_change(tmp_path, monkeypatch):
     monkeypatch.setenv("TOTALSEG_WEIGHTS_PATH", str(tmp_path / "weights"))
     incomplete = segmentation.model_fingerprint("abdomen")

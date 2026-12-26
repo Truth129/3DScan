@@ -44,16 +44,18 @@ EXPORT_KINDS = (
 
 
 def job_lane(job):
-    """TotalSegmentator and nnInteractive inference share the one GPU lane.
+    """TotalSegmentator, nnInteractive and VoxTell inference share the one GPU lane.
 
     Direct paint/erase/scissors, relationship-only Apply, acceptance, image
-    preparation, refinement, Slicer import and include-all never touch the
-    GPU, so they run on the CPU lane rather than behind minutes of inference.
+    preparation, refinement, Slicer import, include-all and a lesion search of
+    saved segments alone never touch the GPU, so they run on the CPU lane rather
+    than behind minutes of inference.
     """
     # Claims classify every queued row; a malformed one fails in its job, not here.
     payload = job.get("payload") or {}
     inference = job["kind"] == "review_predict" and not (payload.get("relationship_only") or payload.get("method") == "direct")
-    return "gpu" if job["kind"] == "segment" or inference else "cpu"
+    searching = job["kind"] == "lesion_search" and payload.get("models")
+    return "gpu" if job["kind"] == "segment" or inference or searching else "cpu"
 
 
 def job_priority(job):
@@ -86,6 +88,11 @@ class Store:
                 CREATE INDEX IF NOT EXISTS job_status ON jobs(status);
                 CREATE TABLE IF NOT EXISTS review_sessions(id TEXT PRIMARY KEY, case_id TEXT NOT NULL, data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS review_case ON review_sessions(case_id);
+                CREATE TABLE IF NOT EXISTS lesion_searches(id TEXT PRIMARY KEY, case_id TEXT NOT NULL, data TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS lesion_search_case ON lesion_searches(case_id);
+                -- A search holds the text typed for it, so it goes with its case even when an older build,
+                -- which does not know this table, deletes the case.
+                CREATE TRIGGER IF NOT EXISTS lesion_searches_go_with_case AFTER DELETE ON cases BEGIN DELETE FROM lesion_searches WHERE case_id=OLD.id; END;
                 CREATE TABLE IF NOT EXISTS image_assets(id TEXT PRIMARY KEY, case_id TEXT NOT NULL, data TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS image_asset_case ON image_assets(case_id);
                 CREATE TABLE IF NOT EXISTS case_summaries(case_id TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -160,6 +167,9 @@ class Store:
                 CREATE TRIGGER IF NOT EXISTS review_sessions_stay_purged BEFORE INSERT ON review_sessions
                   WHEN EXISTS(SELECT 1 FROM trash WHERE case_id=NEW.case_id AND kind='case' AND state IN ('purging','purged'))
                   BEGIN SELECT RAISE(ABORT,'purged'); END;
+                CREATE TRIGGER IF NOT EXISTS lesion_searches_stay_purged BEFORE INSERT ON lesion_searches
+                  WHEN EXISTS(SELECT 1 FROM trash WHERE case_id=NEW.case_id AND kind='case' AND state IN ('purging','purged'))
+                  BEGIN SELECT RAISE(ABORT,'purged'); END;
                 CREATE TRIGGER IF NOT EXISTS image_assets_stay_purged BEFORE INSERT ON image_assets
                   WHEN EXISTS(SELECT 1 FROM trash WHERE case_id=NEW.case_id AND kind='case' AND state IN ('purging','purged'))
                   BEGIN SELECT RAISE(ABORT,'purged'); END;
@@ -185,6 +195,8 @@ class Store:
                 connection.execute("PRAGMA user_version=7")
             if connection.execute("PRAGMA user_version").fetchone()[0] < 8:
                 connection.execute("PRAGMA user_version=8")
+            if connection.execute("PRAGMA user_version").fetchone()[0] < 9:
+                connection.execute("PRAGMA user_version=9")
         # Closing the last connection to a WAL database checkpoints it and removes the log, which
         # would otherwise add milliseconds to every write. This one stays idle: its read joins
         # the database and finishes, so it holds no transaction and checkpoints still run.
@@ -411,7 +423,7 @@ class Store:
             self._purge_refusal(con, case_id, busy)
             counts = {
                 table: con.execute(f"DELETE FROM {table} WHERE case_id=?", (case_id,)).rowcount
-                for table in ("revisions", "jobs", "review_sessions", "image_assets")
+                for table in ("revisions", "jobs", "review_sessions", "image_assets", "lesion_searches")
             }
             for table in ("case_access", "case_opened", "case_summaries"):
                 con.execute(f"DELETE FROM {table} WHERE case_id=?", (case_id,))
@@ -801,7 +813,9 @@ class Store:
                 # Repeat the draft's exact Apply steps, usually to change card. Nothing need be
                 # pending, and a full refine with no marks is a step too, which must not become two.
                 step_replay = replay and review["method"] != "direct" and bool(review["batches"])
-                policy_only = relationship_dirty(review) and len(review["prompts"]) <= applied and not full_refine and not step_replay
+                # A draft that starts from a mask takes it as its first result, which runs no model either.
+                unread_seed = bool(review.get("seed")) and not review.get("candidate")
+                policy_only = (relationship_dirty(review) or unread_seed) and len(review["prompts"]) <= applied and not full_refine and not step_replay
                 reusable = review.get("candidate")
                 if (
                     policy_only
@@ -923,6 +937,62 @@ class Store:
                     review.update(status="ready" if review.get("candidate") else "draft", error=error, updated_at=now())
                     con.execute("UPDATE review_sessions SET data=? WHERE id=?", (json.dumps(review, allow_nan=False), session_id))
         return review
+
+    def open_lesion_search(self, record, models, **fields):
+        """A search and its job are one write. The job never holds the text, which can name a patient."""
+        safe_id(record["id"])
+        job = dict(
+            id=identifier(),
+            case_id=record["case_id"],
+            kind="lesion_search",
+            status="queued",
+            stage="Queued",
+            error=None,
+            revision_id=None,
+            created_at=now(),
+            payload={"search_id": record["id"], "models": models},
+            cancel_requested=False,
+            requested_by=identity.actor_id(),
+            **fields,
+        )
+        record = {**record, "job_id": job["id"]}
+        with self.connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("INSERT INTO lesion_searches VALUES (?,?,?)", (record["id"], record["case_id"], json.dumps(record, allow_nan=False)))
+            con.execute("INSERT INTO jobs VALUES (?,?,?,?)", (job["id"], job["case_id"], job["status"], json.dumps(job, allow_nan=False)))
+        return record, job
+
+    @staticmethod
+    def _lesion_search_row(con, case_id, search_id):
+        row = con.execute("SELECT data FROM lesion_searches WHERE id=? AND case_id=?", (search_id, case_id)).fetchone()
+        if row is None:
+            raise NotFound("Lesion search not found")
+        return json.loads(row["data"])
+
+    def lesion_search(self, case_id, search_id):
+        safe_id(search_id)
+        with self.connection() as con:
+            return self._lesion_search_row(con, case_id, search_id)
+
+    def lesion_searches(self, case_id):
+        """A case's searches with the job of each, newest first."""
+        with self.connection() as con:
+            rows = con.execute(
+                "SELECT s.data AS search, j.data AS job FROM lesion_searches s LEFT JOIN jobs j ON j.id=json_extract(s.data,'$.job_id') "
+                "WHERE s.case_id=? ORDER BY s.rowid DESC",
+                (case_id,),
+            ).fetchall()
+        return [(json.loads(row["search"]), json.loads(row["job"]) if row["job"] else None) for row in rows]
+
+    def change_lesion_search(self, case_id, search_id, change):
+        """Apply `change` to the current record under the write lock, so two readers' verdicts are both kept."""
+        safe_id(search_id)
+        with self.connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            record = self._lesion_search_row(con, case_id, search_id)
+            change(record)
+            con.execute("UPDATE lesion_searches SET data=? WHERE id=?", (json.dumps(record, allow_nan=False), search_id))
+        return record
 
     @contextmanager
     def _revision_update(self, case_id, revision_id):

@@ -1,0 +1,332 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AnalysisPanel from '../src/components/AnalysisPanel.vue';
+import LesionPanel from '../src/components/LesionPanel.vue';
+import { api, ApiError } from '../src/lib/api';
+import { lesionApi, placeText, sourceText, type LesionCandidate, type LesionSearch, type LesionSources } from '../src/lib/lesions';
+import type { InteractiveReview, InteractiveStatus, Job, Revision } from '../src/types';
+import { click, deferred, mount, settled, type MountedElement } from './mounted';
+
+const revision = { id: 'r1', case_id: 'c1', reference_image_id: 'image', structures: [] } as unknown as Revision;
+const offered: LesionSources = {
+  sources: [
+    { id: 'totalsegmentator:liver_lesions', name: 'Liver lesions', kind: 'model', available: true, reason: null },
+    { id: 'totalsegmentator:lung_nodules', name: 'Lung nodules', kind: 'model', available: false, reason: 'Its model is not on the workstation.' },
+    { id: 'voxtell', name: 'VoxTell', kind: 'model', available: true, reason: null },
+    { id: 'saved:panther:x', name: 'Lesion candidates (PANTHER), saved segment', kind: 'saved', available: true, reason: null },
+  ],
+  anatomy: { available: true, reason: null },
+};
+const row = (rank: number, more: Partial<LesionCandidate> = {}): LesionCandidate => ({
+  rank,
+  strength: rank === 1 ? 'strong' : 'weak',
+  sources: [{ source: 'voxtell', slice_mm: 9.1, volume_ml: 0.3, shown: true }],
+  slice_mm: 9.1,
+  longest_mm: 10,
+  volume_ml: 0.3,
+  voxel_count: 40,
+  side: 'right',
+  place: 'liver segment 6',
+  level: 'L1',
+  slice: 53,
+  mean_hu: 60,
+  contrast_hu: -40,
+  centroid_ras: [1, 2, 3],
+  point_ras: [10, 20, 30],
+  bounds_ras: [
+    [0, 0, 0],
+    [20, 30, 40],
+  ],
+  several: false,
+  cut_off: false,
+  checks: [
+    { kind: 'size', words: '9 mm', verdict: rank === 1 ? 'fits' : 'does_not_fit' },
+    { kind: 'region', words: 'segment VI', verdict: 'fits' },
+  ],
+  ...more,
+});
+const source = (id: string, name: string, state: 'searched' | 'not_installed' | 'not_run' | 'failed', marks = 0) => ({
+  id,
+  name,
+  state,
+  reason: null,
+  marks,
+  small: 0,
+});
+const found = (count: number, more: Partial<LesionSearch> = {}, candidates?: LesionCandidate[]): LesionSearch => ({
+  id: 's1',
+  case_id: 'c1',
+  revision_id: 'r1',
+  job_id: 'j1',
+  text: '9 mm subcapsular lesion in segment VI',
+  created_at: '2026-12-25T00:00:00Z',
+  state: 'completed',
+  stage: 'Complete',
+  error: null,
+  sources: [source('voxtell', 'VoxTell', 'searched', count), source('totalsegmentator:lung_nodules', 'Lung nodules', 'not_installed')],
+  anatomy: [],
+  result: {
+    unread: ['subcapsular'],
+    unchecked: [],
+    notes: [],
+    slice_count: 105,
+    candidates: candidates ?? Array.from({ length: count }, (_, index) => row(index + 1)),
+  },
+  verdict: null,
+  ...more,
+});
+const waiting = (state: Job['status'] = 'queued') => found(0, { id: 's2', state, stage: 'Reading VoxTell', result: null });
+const listed = (search: LesionSearch) => ({ ...search, candidates: search.result?.candidates.length ?? null });
+const rows = (view: ReturnType<typeof mount>) => view.all(element => element.getAttribute('data-rank') !== null);
+const showButton = (element: MountedElement) => element.descendants().find(item => item.className.includes('lesion-show'));
+function type(element: MountedElement | undefined, value: string) {
+  (element as unknown as HTMLTextAreaElement).value = value;
+  element!.dispatchEvent(new Event('input'));
+}
+const props = { caseId: 'c1', revision, point: [4, 5, 6] };
+
+beforeEach(() => {
+  vi.spyOn(lesionApi, 'sources').mockResolvedValue(offered);
+  vi.spyOn(lesionApi, 'list').mockResolvedValue([]);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe('Find a described lesion', () => {
+  it('lists every source with why one cannot run, and sends only the chosen ones', async () => {
+    const start = vi.spyOn(lesionApi, 'start').mockResolvedValue(waiting());
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    expect(view.text().match(/Research use only/g)).toHaveLength(1);
+    expect(view.text()).toContain('Sources · 3 of 4');
+    expect(view.text()).toContain('Its model is not on the workstation.');
+    expect(view.button('Find lesion')).toHaveProperty('disabled', true);
+
+    type(view.labelled('Finding'), '  9 mm lesion in segment VI ');
+    const boxes = view.all(element => element.tagName === 'INPUT') as unknown as HTMLInputElement[];
+    expect(boxes.map(box => box.disabled)).toEqual([false, true, false, false, false]);
+    boxes[0].checked = false;
+    boxes[0].dispatchEvent(new Event('change'));
+    await settled();
+    view.labelled('Find a described lesion')!.dispatchEvent(new Event('submit'));
+    await settled();
+    expect(start).toHaveBeenCalledWith('c1', 'r1', '9 mm lesion in segment VI', ['voxtell', 'saved:panther:x'], true, {});
+    expect(view.text()).toContain('Reading VoxTell');
+    expect(view.button('Find lesion')).toHaveProperty('disabled', true);
+    expect(view.labelled('Run on')).toBeUndefined();
+  });
+
+  it('runs its models on the chosen card, and asks for none when no model runs', async () => {
+    const card = (id: string, label: string, available = true) => ({
+      id,
+      label,
+      memory_gib: null,
+      shares_display: false,
+      available,
+      reason: available ? null : 'Its last GPU check failed.',
+    });
+    const start = vi.spyOn(lesionApi, 'start').mockResolvedValue(found(0));
+    vi.mocked(lesionApi.sources).mockResolvedValue({
+      ...offered,
+      inference_paths: [card('default', 'CPU'), card('nvidia', 'Test GPU'), card('old', 'Old GPU', false)],
+    });
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    type(view.labelled('Finding'), 'liver lesion');
+    await settled();
+    const pick = async (id: string) => {
+        const select = view.labelled('Run on') as unknown as HTMLSelectElement;
+        select.value = id;
+        select.dispatchEvent(new Event('change'));
+        await settled();
+      },
+      submit = async () => {
+        view.labelled('Find a described lesion')!.dispatchEvent(new Event('submit'));
+        await settled();
+      };
+    await pick('nvidia');
+    await submit();
+    expect(start).toHaveBeenLastCalledWith('c1', 'r1', 'liver lesion', expect.any(Array), true, { inference_path: 'nvidia' });
+
+    // A card that cannot run says why and stops the search, instead of another card taking it.
+    await pick('old');
+    expect(view.text()).toContain('Old GPU is unavailable: Its last GPU check failed.');
+    expect(view.button('Find lesion')).toHaveProperty('disabled', true);
+    await submit();
+    expect(start).toHaveBeenCalledTimes(1);
+
+    const boxes = view.all(element => element.tagName === 'INPUT') as unknown as HTMLInputElement[];
+    for (const box of [boxes[0], boxes[2], boxes[4]]) {
+      box.checked = false;
+      box.dispatchEvent(new Event('change'));
+    }
+    await settled();
+    expect(view.labelled('Run on')).toBeUndefined();
+    await submit();
+    expect(start).toHaveBeenLastCalledWith('c1', 'r1', 'liver lesion', ['saved:panther:x'], false, {});
+  });
+
+  it('shows a ranked list with what fits, what does not and the words not understood', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(8))]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(found(8));
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    expect(rows(view)).toHaveLength(5);
+    const first = rows(view)[0].textContent!;
+    for (const words of ['9.1 mm', 'Strong match', 'Liver segment 6 · right side', 'Slice 54 of 105', 'VoxTell', 'Fits: 9 mm, segment VI'])
+      expect(first).toContain(words);
+    expect(rows(view)[1].textContent).toContain('Does not fit: 9 mm');
+    expect(view.text()).toContain('Not understood: subcapsular');
+    expect(view.text()).toContain('covers only what these sources marked: VoxTell.');
+    click(view.button('Show 3 more'));
+    await settled();
+    expect(rows(view)).toHaveLength(8);
+  });
+
+  it('says the sources marked nothing, and still takes a verdict', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(0))]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(found(0));
+    const none = found(0, { verdict: { outcome: 'none', rank: null, point_ras: null } }),
+      judge = vi.spyOn(lesionApi, 'judge').mockResolvedValue(none);
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    expect(view.text()).toContain('The sources marked nothing: VoxTell.');
+    click(view.button('None of these'));
+    await settled();
+    expect(judge).toHaveBeenLastCalledWith('c1', 's1', { outcome: 'none' });
+    click(view.button('It is at the crosshair'));
+    await settled();
+    expect(judge).toHaveBeenLastCalledWith('c1', 's1', { outcome: 'none', point_ras: [4, 5, 6] });
+  });
+
+  it('shows a candidate without saving it, and opens it as a draft in the editor that can run', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(2))]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(found(2));
+    const status = vi.spyOn(api, 'interactiveStatus').mockResolvedValue({ available: true } as InteractiveStatus);
+    const review = { id: 'draft' } as InteractiveReview,
+      draft = vi.spyOn(lesionApi, 'draft').mockResolvedValue(review);
+    const show = vi.fn(),
+      opened = vi.fn();
+    const view = mount(LesionPanel, () => ({ ...props, shown: 'lesion-s1-1', onShow: show, onDraft: opened }));
+    await settled();
+    click(showButton(rows(view)[1]));
+    expect(show.mock.lastCall![0]).toMatchObject({ caseId: 'c1', revisionId: 'lesion-s1-2', point: [10, 20, 30], structure: { id: 'lesion:s1-2' } });
+    // The row already on the slices hides again.
+    click(showButton(rows(view)[0]));
+    expect(show.mock.lastCall![0]).toBeUndefined();
+    click(view.button('Use this lesion'));
+    await settled();
+    expect(draft).toHaveBeenLastCalledWith('c1', 's1', 1, 'r1', 'nninteractive');
+    expect(opened).toHaveBeenCalledWith(review);
+    status.mockResolvedValue({ available: false } as InteractiveStatus);
+    click(view.button('Use this lesion'));
+    await settled();
+    expect(draft).toHaveBeenLastCalledWith('c1', 's1', 1, 'r1', 'direct');
+  });
+
+  it('records which one was right, and takes it back', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(2))]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(found(2));
+    const right = found(2, { verdict: { outcome: 'candidate', rank: 1, point_ras: null } });
+    const judge = vi.spyOn(lesionApi, 'judge').mockResolvedValueOnce(right).mockResolvedValueOnce(found(2));
+    const view = mount(LesionPanel, () => ({ ...props, shown: 'lesion-s1-1' }));
+    await settled();
+    click(view.button('This is the right one'));
+    await settled();
+    expect(judge).toHaveBeenLastCalledWith('c1', 's1', { outcome: 'candidate', rank: 1 });
+    expect(view.text()).toContain('2 listed, number 1 was right');
+    click(view.button('✓ Right lesion'));
+    await settled();
+    expect(judge).toHaveBeenLastCalledWith('c1', 's1', { outcome: null });
+    expect(view.text()).toContain('2 listed, no verdict');
+  });
+
+  it('follows a running search after a reload, and stops when the panel closes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const tick = async (ms: number) => {
+      for (let index = 0; index < 4; index++) await vi.advanceTimersByTimeAsync(index ? 0 : ms);
+    };
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(waiting('running'))]);
+    const read = vi.spyOn(lesionApi, 'read').mockResolvedValue(waiting('running'));
+    const show = vi.fn();
+    const view = mount(LesionPanel, () => ({ ...props, onShow: show }));
+    await tick(0);
+    expect(view.text()).toContain('Reading VoxTell');
+    // A dropped connection is retried, and a search that has gone is not.
+    read.mockRejectedValueOnce(new TypeError('offline'));
+    await tick(1000);
+    expect(view.text()).not.toContain('offline');
+    read.mockResolvedValue({ ...found(1), id: 's2' });
+    await tick(3000);
+    expect(rows(view)).toHaveLength(1);
+    const calls = read.mock.calls.length;
+    await tick(10000);
+    expect(read).toHaveBeenCalledTimes(calls);
+    view.unmount();
+    expect(show.mock.lastCall![0]).toBeUndefined();
+  });
+
+  it('keeps the list when a lesion from it is saved, and drops a late reply for another case', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(2))]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(found(2));
+    const { shallowRef } = await import('vue');
+    const at = shallowRef<{ caseId: string; revision: Revision }>({ caseId: 'c1', revision });
+    const view = mount(LesionPanel, () => at.value);
+    await settled();
+    at.value = { caseId: 'c1', revision: { ...revision, id: 'r2' } };
+    await settled();
+    expect(rows(view)).toHaveLength(2);
+    expect(lesionApi.list).toHaveBeenCalledTimes(1);
+    expect(lesionApi.sources).toHaveBeenLastCalledWith('c1', 'r2');
+
+    const late = deferred<LesionSearch>();
+    vi.mocked(lesionApi.read).mockReturnValueOnce(late.promise);
+    click(view.all(element => element.className === 'lesion-reopen')[0]);
+    vi.mocked(lesionApi.list).mockResolvedValue([]);
+    at.value = { caseId: 'c2', revision: { ...revision, id: 'r9', reference_image_id: 'other' } };
+    await settled();
+    late.resolve(found(2));
+    await settled();
+    expect(rows(view)).toHaveLength(0);
+  });
+
+  it('shows why a request was refused', async () => {
+    vi.spyOn(lesionApi, 'start').mockRejectedValue(new ApiError(400, 'Choose at least one source that is available'));
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    type(view.labelled('Finding'), 'lesion');
+    await settled();
+    view.labelled('Find a described lesion')!.dispatchEvent(new Event('submit'));
+    await settled();
+    expect(view.text()).toContain('Choose at least one source that is available');
+    expect(view.button('Find lesion')).toHaveProperty('disabled', false);
+  });
+
+  it('is one of the analyses, on CT and MR', async () => {
+    for (const modality of ['CT', 'MR']) {
+      const view = mount(AnalysisPanel, () => ({ ...props, native: true, modality }));
+      const chooser = view.labelled('Choose analysis') as unknown as HTMLSelectElement;
+      chooser.value = 'lesions';
+      chooser.dispatchEvent(new Event('change'));
+      await settled();
+      expect(view.labelled('Finding')).toBeTruthy();
+    }
+  });
+});
+
+describe('lesion wording', () => {
+  it('names a place once, and never guesses a side', () => {
+    expect(placeText({ place: 'left kidney', side: 'left', level: 'L2' })).toBe('Left kidney');
+    expect(placeText({ place: 'liver segment 4', side: 'midline', level: null })).toBe('Liver segment 4 · midline');
+    expect(placeText({ place: null, side: null, level: 'L1' })).toBe('Level of L1 · side unknown');
+    expect(placeText({ place: null, side: 'left', level: null })).toBe('Place unknown · left side');
+  });
+  it('says what each source did', () => {
+    expect(sourceText({ ...source('a', 'A', 'searched', 1), small: 2 })).toBe('1 mark, and 2 too small to list');
+    expect(sourceText({ ...source('a', 'A', 'searched'), reason: 'Marked nothing in this scan.' })).toBe('marked nothing');
+    expect(sourceText({ ...source('a', 'A', 'not_run'), reason: 'Run it from Segment to use it here.' })).toBe('not run. Run it from Segment to use it here.');
+    expect(sourceText({ ...source('a', 'A', 'failed'), reason: 'Out of memory' })).toBe('failed. Out of memory');
+    expect(sourceText({ ...source('a', 'A', 'not_installed'), reason: 'long text' })).toBe('not installed');
+  });
+});

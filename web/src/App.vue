@@ -35,6 +35,7 @@ import AgreementPanel from './components/AgreementPanel.vue';
 import AnalysisPanel from './components/AnalysisPanel.vue';
 import type { CoronaryTube } from './lib/coronary';
 import type { ReportOverlay } from './lib/reports';
+import type { LesionPreview } from './lib/lesions';
 import { centreOnClick } from './lib/centre-on-click';
 import InteractiveReviewPanel from './components/InteractiveReviewPanel.vue';
 import SegmentationControls from './components/SegmentationControls.vue';
@@ -219,14 +220,16 @@ const activeCustomTargetId = computed(() => (interactiveReview.value?.new_struct
 const ctStructures = computed(() => {
   const saved = revision.value?.structures || [],
     target = pendingStructures.value.find(s => s.id === activeCustomTargetId.value);
-  return displayStructures(target ? [...saved, target] : saved, colorOverrides.value);
+  return displayStructures([...saved, ...(target ? [target] : []), ...(lesionOnSlices.value ? [lesionOnSlices.value.structure] : [])], colorOverrides.value);
 });
 const ctFollowing = ref(true),
   ctPinned = ref<string[]>([]);
 const ctOverlayIds = computed(() =>
   [
     ...new Set([
-      ...(ctFollowing.value ? (selected.value ? [selected.value] : []) : ctPinned.value),
+      // Following shows one mask, so the lesion is not under the organ it lies in.
+      ...(ctFollowing.value ? (selected.value && !lesionOnSlices.value ? [selected.value] : []) : ctPinned.value),
+      ...(lesionOnSlices.value ? [lesionOnSlices.value.structure.id] : []),
       ...(workspaceMode.value === 'review' && selected.value ? [selected.value] : []),
     ]),
   ].filter(id => ctStructures.value.some(s => s.id === id)),
@@ -285,6 +288,9 @@ const analysisAvailable = computed(() => !!revision.value && (activeModality.val
   coronaryTube = shallowRef<CoronaryTube>(),
   reportOverlay = shallowRef<ReportOverlay>(),
   nativeView = ref(false);
+// The candidate lesion the slices show, which is not a segment and is never saved by showing it.
+const lesionShown = shallowRef<LesionPreview>();
+const lesionOnSlices = computed(() => (workspaceMode.value !== 'review' && lesionShown.value?.caseId === activeCase.value?.id ? lesionShown.value : undefined));
 // The volume settings and the segment list have their own tabs, so opening either from Analysis keeps
 // the panel, its drawing and its inputs while the view is tuned around them. Any other tab closes the
 // panel. A remembered Analysis tab counts as opened.
@@ -306,6 +312,7 @@ watch(
   () => revision.value?.id,
   () => {
     reportOverlay.value = undefined;
+    lesionShown.value = undefined;
   },
 );
 if (!panels.value.model) mobilePanel.value = 'review';
@@ -510,7 +517,9 @@ const jobStatus = computed(() => {
 });
 const busy = computed(() => busyJob.value || actionBusy.value || segImportBusy.value);
 const base = computed(() => (activeCase.value && revision.value ? revisionUrl(activeCase.value.id, revision.value.id) : ''));
-const ctRevisionId = computed(() => reviewDisplayRevision(interactiveReview.value, interactiveCandidate.value) || revision.value?.id || '');
+const ctRevisionId = computed(
+  () => reviewDisplayRevision(interactiveReview.value, interactiveCandidate.value) || lesionOnSlices.value?.revisionId || revision.value?.id || '',
+);
 const showingCandidate = computed(() => !!interactiveCandidate.value && !!reviewCandidateRevision(interactiveReview.value));
 // A report draws only over the revision it measured, as the FFR tube does. The slices leave it out in
 // review, where they show the marks being drawn.
@@ -525,7 +534,15 @@ const ctReviewName = computed(() => {
   const id = interactiveReview.value?.structure_id ?? '';
   return prettyName(reviewStructures.value.find(item => item.id === id)?.name || id);
 });
-const ctReviewShown = computed(() => (showingCandidate.value ? 'candidate' : interactiveReview.value?.new_structure ? 'empty starting mask' : 'original mask'));
+const ctReviewShown = computed(() =>
+  showingCandidate.value
+    ? 'candidate'
+    : interactiveReview.value?.seeded
+      ? 'lesion as found'
+      : interactiveReview.value?.new_structure
+        ? 'empty starting mask'
+        : 'original mask',
+);
 const scissorsSurfacePending = computed(
   () =>
     showingCandidate.value &&
@@ -579,14 +596,16 @@ const {
 });
 const synthetic = computed(() => activeCase.value?.synthetic || revision.value?.synthetic || /synthetic|demo/i.test(revision.value?.source || ''));
 const savedExportDisabledReason = computed(() =>
-  savedRevisionExportBlockReason({
-    caseId: activeCase.value?.id,
-    revision: revision.value,
-    busy: busy.value,
-    comparison: before.value || compare.value || (!!revision.value && ctRevisionId.value !== revision.value.id),
-    draft: interactiveDraft.value,
-    pendingPrompts: workspaceMode.value === 'review' && !!interactivePrompts.value.length,
-  }),
+  lesionOnSlices.value
+    ? 'Hide the lesion candidate before exporting.'
+    : savedRevisionExportBlockReason({
+        caseId: activeCase.value?.id,
+        revision: revision.value,
+        busy: busy.value,
+        comparison: before.value || compare.value || (!!revision.value && ctRevisionId.value !== revision.value.id),
+        draft: interactiveDraft.value,
+        pendingPrompts: workspaceMode.value === 'review' && !!interactivePrompts.value.length,
+      }),
 );
 const segImportDisabledReason = computed(() => {
   if (!revision.value || !['CT', 'MR'].includes(activeModality.value)) return 'Open the matching CT or MR before importing segmentation masks.';
@@ -1321,7 +1340,23 @@ async function cancel() {
     if (generation === caseGeneration && job.value?.id === id) fail(reason);
   }
 }
+/** Show a candidate lesion on the slices and move every view to it, or stop showing one. */
+function showLesion(next: LesionPreview | undefined) {
+  if (next && next.caseId !== activeCase.value?.id) return;
+  lesionShown.value = next;
+  if (!next) return;
+  before.value = false;
+  setPoint([...next.point], true);
+}
+/** A found lesion opens as an unsaved draft, in the review every other correction uses. */
+async function openLesionDraft(review: InteractiveReview) {
+  if (review.case_id !== activeCase.value?.id || review.revision_id !== revision.value?.id) return;
+  lesionShown.value = undefined;
+  await openInteractiveReview();
+  await interactivePanel.value?.openDraft(review);
+}
 function select(id: string) {
+  lesionShown.value = undefined;
   selected.value = id;
   before.value = false;
   const next = revision.value?.structures.find(s => s.id === id);
@@ -2342,6 +2377,9 @@ onBeforeUnmount(() => {
                 @overlay="reportOverlay = $event"
                 @job="track"
                 @dicom="openReportExport"
+                :lesion="lesionOnSlices?.revisionId"
+                @lesion="showLesion"
+                @draft="openLesionDraft"
               />
               <!-- Always rendered: the 3D view teleports its volume settings here once, when it mounts. -->
               <div id="workspace-volume-settings" v-show="shownSidebarTab === 'volume'" class="inspector-volume"></div>
@@ -2510,6 +2548,11 @@ onBeforeUnmount(() => {
                   <span class="ct-header-label">Reviewing</span><strong>{{ ctReviewName }}</strong
                   ><span class="ct-review-shown">{{ ctReviewShown }}</span
                   ><span class="ct-review-note">not accepted</span>
+                </div>
+                <div v-else-if="lesionOnSlices" class="ct-review-active" :title="`Showing ${lesionOnSlices.structure.name} · not saved`">
+                  <span class="ct-header-label">Showing</span><strong>{{ lesionOnSlices.structure.name }}</strong
+                  ><span class="ct-review-note">not saved</span
+                  ><button type="button" class="text-button" aria-label="Hide the lesion candidate" @click="lesionShown = undefined">Hide</button>
                 </div>
                 <div class="ct-window" :class="{ 'signal-window-controls': activeModality !== 'CT' }">
                   <select v-if="activeModality === 'CT'" aria-label="CT window preset" title="Window preset" @change="preset">

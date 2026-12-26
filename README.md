@@ -30,6 +30,8 @@ other service.
 - **Library:** one library for everyone signed in, with search, rename, Trash with undo, and
   Delete forever. An administrator adds people with a link.
 - **Viewer:** linked slices and 3D volume rendering.
+- **Find a described lesion:** type a finding, and the marks of the installed lesion models are
+  ranked against it, for research. Pick one to refine, and record whether it was right.
 - **Measurements:** mask volumes, AI-agreement metrics, research CT-FFR, and aorta and pulmonary
   artery diameter reports.
 - **Exchange:** DICOM SEG import and export, native OsiriX ROIs, 3D views as new DICOM series,

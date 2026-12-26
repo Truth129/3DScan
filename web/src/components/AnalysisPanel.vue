@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import CoronaryPanel from './CoronaryPanel.vue';
+import LesionPanel from './LesionPanel.vue';
 import ReportPanel from './ReportPanel.vue';
 import LandmarkReport from './LandmarkReport.vue';
 import SpineReport from './SpineReport.vue';
@@ -16,19 +17,22 @@ import {
   type SpineResult,
 } from '../lib/reports';
 import type { ReportExportRequest } from '../lib/dicom-view';
-import type { Job, Point, Revision } from '../types';
+import type { LesionPreview } from '../lib/lesions';
+import type { InteractiveReview, Job, Point, Revision } from '../types';
 
 /**
  * The side panel's Analysis tab: one chooser, then the chosen analysis. A later report adds one entry here.
  * `modality` is the revision's image's: an MR offers only what runs on MR.
  */
-const props = defineProps<{ caseId: string; revision: Revision; point?: Point; native: boolean; busy?: boolean; modality?: string }>();
+const props = defineProps<{ caseId: string; revision: Revision; point?: Point; native: boolean; busy?: boolean; modality?: string; lesion?: string }>();
 const emit = defineEmits<{
   select: [id: string, point: Point];
   tube: [tube: CoronaryTube | undefined];
   overlay: [overlay: ReportOverlay | undefined];
   job: [job: Job];
   dicom: [request: ReportExportRequest];
+  lesion: [preview: LesionPreview | undefined];
+  draft: [review: InteractiveReview];
 }>();
 
 const ANALYSES = [
@@ -37,6 +41,7 @@ const ANALYSES = [
   { id: 'pulmonary', label: 'Pulmonary arteries', mr: false },
   { id: 'spine', label: 'Spine fractures', mr: false },
   { id: 'body_stats', label: 'Body stats', mr: true },
+  { id: 'lesions', label: 'Find a described lesion', mr: true },
 ] as const;
 type AnalysisId = (typeof ANALYSES)[number]['id'];
 
@@ -57,8 +62,11 @@ const stored = ref(remembered());
 const choice = computed<AnalysisId>(() =>
   offered.value.some(item => item.id === stored.value) ? stored.value! : mr.value ? 'body_stats' : lumen.value ? 'coronary' : 'aorta',
 );
-/** Every analysis but Coronary FFR is a measurement report, drawn with its result view under its chooser label. */
-const report = computed(() => (choice.value === 'coronary' ? undefined : ANALYSES.find(item => item.id === choice.value)));
+/** Every analysis but Coronary FFR and the lesion search is a measurement report, drawn with its result view under its chooser label. */
+const report = computed(() => {
+  const id = choice.value;
+  return id === 'coronary' || id === 'lesions' ? undefined : { id, label: ANALYSES.find(item => item.id === id)!.label };
+});
 // The panel checks the result's report before drawing it, so it is that report's own shape.
 const landmarkResult = (result: ReportResult) => result as AortaResult | PulmonaryResult;
 const spineResult = (result: ReportResult) => result as SpineResult;
@@ -108,6 +116,15 @@ onBeforeUnmount(() => {
       @tube="tube = $event"
     />
     <p v-else-if="choice === 'coronary'" class="help analysis-needs">Coronary FFR needs a coronary artery segment from a coronary model in the Task list.</p>
+    <LesionPanel
+      v-if="choice === 'lesions'"
+      :case-id="caseId"
+      :revision="revision"
+      :point="point"
+      :shown="lesion"
+      @show="emit('lesion', $event)"
+      @draft="emit('draft', $event)"
+    />
     <!-- Keyed by report, so a switch between reports starts from that report's own state. -->
     <ReportPanel
       v-if="report"

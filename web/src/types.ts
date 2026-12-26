@@ -379,6 +379,8 @@ export interface InteractiveReview {
   error?: string;
   accepted_revision_id?: string;
   new_structure?: boolean;
+  /** The new segment starts as a lesion that was found, not empty. */
+  seeded?: boolean;
   target?: Structure;
   preview_revision_id?: string;
   /** Someone else's display name, or null for your own draft. */

@@ -675,6 +675,38 @@ class InteractiveRuntime:
         keep_marks(self._session, marks, cancelled)
         return {**stats, "changed_voxels": changed}, box
 
+    def find(self, ct_path: Path, phrase: str, output_path: Path, progress, cancelled) -> dict:
+        """Write VoxTell's mask for one phrase, apart from any correction this engine holds.
+
+        An empty mask is a valid answer. nnInteractive's model is not needed and not loaded, and a warm
+        correction keeps its state, because VoxTell only takes the card for its own pass.
+        """
+        from . import voxtell_engine
+
+        self._cancel(cancelled)
+        image, affine = _image(Path(ct_path))
+        device = self._device or _device_info(configured_device())
+        if self._voxtell is None:
+            self._voxtell = voxtell_engine.VoxTell()
+        with _kernel_settings():
+            found, stats = self._voxtell.find(image, affine, phrase, True, progress, cancelled, device)
+        self._cancel(cancelled)
+        if found.shape != tuple(image.shape) or found.dtype != bool:
+            raise RuntimeError("VoxTell returned a mask off the reference CT grid")
+        _save_mask(found, image, Path(output_path))
+        encoder = stats["embedding"] == "encoder"
+        return {
+            **voxtell_engine.provenance(encoder),
+            **voxtell_engine.identity(encoder),
+            "found_voxels": stats["found_voxels"],
+            "patches": stats["patches"],
+            "seconds": round(stats["seconds"], 3),
+            "device": device["selected_device"],
+            "gpu_name": device.get("gpu_name"),
+            "torch_version": device["torch"],
+            "cuda_version": device.get("cuda"),
+        }
+
     def _changed_since(self, stored, image, affine):
         """Voxels of the target that differ from a stored result, in bounded slabs; None if it is gone."""
         try:

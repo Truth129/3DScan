@@ -563,3 +563,23 @@ def test_vram_scope_describes_a_sample_only_when_there_is_one(run, tmp_path):
     sampled = segmentation._Resources()
     sampled.vram_path = tmp_path / "mem_info_vram_used"
     assert sampled.result()["vram_scope"].startswith("Sampled whole GPU use")
+
+
+def test_a_task_is_installed_only_with_every_model_its_run_would_load(tmp_path, monkeypatch):
+    """A lesion search asks this first, because TotalSegmentator would download what is missing."""
+    weights = tmp_path / "weights"
+    monkeypatch.setenv("TOTALSEG_WEIGHTS_PATH", str(weights))
+    assert not segmentation.task_installed("liver_lesions")
+    models = segmentation.model_fingerprint("chest_abdomen", normalize_options("chest_abdomen", {"tasks": ["liver_lesions"]}))["models"]
+    assert len(models) > 1  # the lesion model and the one that finds the liver to crop to
+    files = []
+    for model in models:
+        folder = weights / f"Dataset{model['dataset_id']:03d}_fixture" / f"{model['trainer']}__{model['plans']}__{model['configuration']}"
+        files += [folder / "plans.json", folder / "dataset.json", *(folder / f"fold_{fold}" / "checkpoint_final.pth" for fold in model["folds"] or [0])]
+    for path in files:
+        assert not segmentation.task_installed("liver_lesions"), path.name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"{}")
+    assert segmentation.task_installed("liver_lesions")
+    files[-1].unlink()
+    assert not segmentation.task_installed("liver_lesions")

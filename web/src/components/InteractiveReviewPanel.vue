@@ -281,6 +281,45 @@ async function discoverTargets() {
     }
   }
 }
+/** Show a new segment's draft, whether it starts empty or as a lesion that was found, and keep it for the next visit. */
+function openTarget(review: InteractiveReview) {
+  if (!review.new_structure || !review.target || !review.preview_revision_id) throw new Error('The server did not return an empty segment preview');
+  const { caseId, revisionId } = props,
+    structure = review.target,
+    key = `${caseId}:${revisionId}:${structure.id}:${method.value}`;
+  let value: InteractiveController;
+  value = shallowReactive(
+    new InteractiveController(
+      caseId,
+      revisionId,
+      structure.id,
+      () => {
+        if (controller.value === value) publish();
+      },
+      undefined,
+      undefined,
+      method.value,
+    ),
+  );
+  controllers.set(key, value);
+  draftMethods.set(structure.id, method.value);
+  targetVersion++;
+  draftTargets.value = [...draftTargets.value.filter(item => item.id !== structure.id), structure];
+  emit('create-target', { review, structure });
+  emit('targets', draftTargets.value);
+  emit('select', structure.id);
+  controller.value = value;
+  value.adopt(review);
+  try {
+    localStorage.setItem(rememberedTargetKey(caseId, revisionId), structure.id);
+  } catch {
+    /* The server still retains the draft when local storage is unavailable. */
+  }
+  policyOpen.value = false;
+  showCandidate.value = true;
+  include.value = true;
+  chooseTool(method.value === 'direct' ? 'scribble' : 'point');
+}
 async function createTarget() {
   if (creating.value || discarding.value || props.busy || current.value?.working || !newName.value.trim() || !newPolicyValid.value) return;
   const identity = identityVersion,
@@ -299,44 +338,10 @@ async function createTarget() {
     });
     await nextTick();
     if (disposed || identity !== identityVersion || props.caseId !== caseId || props.revisionId !== revisionId) return;
-    if (!review.new_structure || !review.target || !review.preview_revision_id) throw new Error('The server did not return an empty segment preview');
-    const structure = review.target,
-      key = `${caseId}:${revisionId}:${structure.id}:${method.value}`;
-    let value: InteractiveController;
-    value = shallowReactive(
-      new InteractiveController(
-        caseId,
-        revisionId,
-        structure.id,
-        () => {
-          if (controller.value === value) publish();
-        },
-        undefined,
-        undefined,
-        method.value,
-      ),
-    );
-    controllers.set(key, value);
-    draftMethods.set(structure.id, method.value);
-    targetVersion++;
-    draftTargets.value = [...draftTargets.value.filter(item => item.id !== structure.id), structure];
-    emit('create-target', { review, structure });
-    emit('targets', draftTargets.value);
-    emit('select', structure.id);
-    controller.value = value;
-    value.adopt(review);
-    try {
-      localStorage.setItem(rememberedTargetKey(caseId, revisionId), structure.id);
-    } catch {
-      /* The server still retains the draft when local storage is unavailable. */
-    }
+    openTarget(review);
     addOpen.value = false;
     newName.value = '';
     newRelationship.value = normalizeRelationship();
-    policyOpen.value = false;
-    showCandidate.value = true;
-    include.value = true;
-    chooseTool(method.value === 'direct' ? 'scribble' : 'point');
     // The name is often what VoxTell would be asked to find.
     if (method.value === 'nninteractive') describe.value = name;
   } catch (reason) {
@@ -799,6 +804,16 @@ defineExpose({
       await Promise.all([checkRuntime(), ensureController()]);
     }
   },
+  /** Open a draft the page made elsewhere, such as a lesion that was found, in the editing method it was made for. */
+  async openDraft(review: InteractiveReview) {
+    if (disposed || review.case_id !== props.caseId || review.revision_id !== props.revisionId) return;
+    createError.value = methodError.value = '';
+    method.value = reviewMethod(review);
+    // The method's own watcher runs first, so it cannot put the draft it knows back over this one.
+    await nextTick();
+    if (disposed || review.case_id !== props.caseId || review.revision_id !== props.revisionId) return;
+    openTarget(review);
+  },
   /**
    * Marks are saved 250 ms after they are drawn, and a case moved to Trash must return with them.
    * False when a mark could not be saved, because the panel that shows why is about to go.
@@ -1124,7 +1139,7 @@ defineExpose({
                   ? 'Draw an AI lasso hint on one native slice.'
                   : 'Brush hints guide a 3D AI prediction.'
         }}</span>
-        <span v-if="view?.new_structure" class="review-new-target-note">New segment · starts empty</span>
+        <span v-if="view?.new_structure" class="review-new-target-note">New segment · {{ view.seeded ? 'starts as the lesion found' : 'starts empty' }}</span>
         <span v-if="policyOpen && policyLoading">Loading saved relationship…</span>
         <span v-if="pathLabel" class="review-ai-path" :title="pathLabel">AI · {{ pathLabel }}</span>
         <div class="review-context-actions">
@@ -1200,7 +1215,14 @@ defineExpose({
             :disabled="current.working || discarding || view?.new_structure"
             @change="option('start_empty', ($event.target as HTMLInputElement).checked)"
           />
-          Start from an empty mask <small>{{ view?.new_structure ? 'New segments always start empty.' : 'Applies to this target only.' }}</small></label
+          Start from an empty mask
+          <small>{{
+            view?.seeded
+              ? 'This segment starts as the lesion found.'
+              : view?.new_structure
+                ? 'New segments always start empty.'
+                : 'Applies to this target only.'
+          }}</small></label
         >
         <button
           v-if="method === 'nninteractive'"
@@ -1247,7 +1269,7 @@ defineExpose({
       <div v-if="candidate || current?.hasDraftChanges" class="review-compare">
         <div v-if="candidate" class="review-toolset candidate-switch" role="group" aria-label="Candidate display">
           <button :class="{ active: !showCandidate }" :aria-pressed="!showCandidate" @click="showCandidate = false">
-            {{ view?.new_structure ? 'Empty baseline' : 'Original' }}</button
+            {{ view?.seeded ? 'As found' : view?.new_structure ? 'Empty baseline' : 'Original' }}</button
           ><button :class="{ active: showCandidate }" :aria-pressed="showCandidate" @click="showCandidate = true">
             Candidate<template v-if="current?.dirty"> · previous result</template>
           </button>

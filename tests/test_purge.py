@@ -19,7 +19,7 @@ from scan3d.store import identifier
 from test_access import BASE, account
 from test_library import fill, finished_upload, off_mode
 
-ROW_TABLES = ("cases", "case_summaries", "revisions", "jobs", "review_sessions", "image_assets", "case_access", "case_opened")
+ROW_TABLES = ("cases", "case_summaries", "revisions", "jobs", "review_sessions", "image_assets", "lesion_searches", "case_access", "case_opened")
 
 
 def with_password(app, client):
@@ -78,6 +78,7 @@ def test_purge_removes_every_row_and_audits_counts_only(rig):
     rig.service.store.enqueue(case["id"], "include_all", {})
     with rig.service.store.connection() as con:
         con.execute("INSERT INTO review_sessions VALUES (?,?,?)", (identifier(), case["id"], "{}"))
+        con.execute("INSERT INTO lesion_searches VALUES (?,?,?)", (identifier(), case["id"], "{}"))
     assert rig.owner.post(f"/api/cases/{case['id']}/trash").status_code == 200
     before = rows(rig.service, case["id"])
     assert all(before.values()), before
@@ -88,7 +89,7 @@ def test_purge_removes_every_row_and_audits_counts_only(rig):
     assert trash_state(rig.service, case["id"]) == "purging"
     with rig.service.store.connection() as con:
         audit = [dict(row) for row in con.execute("SELECT action,detail FROM audit_events WHERE case_id=? ORDER BY seq", (case["id"],))]
-    counts = {table: before[table] for table in ("revisions", "jobs", "review_sessions", "image_assets")}
+    counts = {table: before[table] for table in ("revisions", "jobs", "review_sessions", "image_assets", "lesion_searches")}
     assert audit[-1]["action"] == "case.purge" and json.loads(audit[-1]["detail"]) == counts
     assert case["label"] not in json.dumps(audit)
 

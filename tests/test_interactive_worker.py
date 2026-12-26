@@ -90,6 +90,24 @@ def test_child_keeps_one_warm_engine_and_returns_its_provenance(worker, tmp_path
     assert imaging._binary(tmp_path / "second.nii.gz")[0][1, 1, 1]
 
 
+def test_a_search_shares_the_child_with_corrections(worker, tmp_path):
+    messages = []
+
+    def find(phrase, cancelled=lambda: False):
+        return worker.find(tmp_path / "ct.nii.gz", phrase, tmp_path / "found.nii.gz", messages.append, cancelled)
+
+    warm = predict(worker, tmp_path)
+    found = find("lesion")
+    assert (found["pid"], found["requests"], found["warm"], found["phrase"]) == (warm["pid"], 2, True, "lesion")
+    assert messages == ["Finding with the fake model"] and np.count_nonzero(imaging._binary(tmp_path / "found.nii.gz")[0]) == 1
+    with pytest.raises(ValueError, match="Fake phrase refused"):
+        find("nothing")
+    started = len(messages)
+    with pytest.raises(SegmentationCancelled):
+        find("cooperative", cancelled=lambda: len(messages) > started)
+    assert worker.pid == warm["pid"] and predict(worker, tmp_path)["loads"] == 1
+
+
 def test_cooperative_cancellation_stops_the_request_and_keeps_the_child(worker, tmp_path):
     pid = predict(worker, tmp_path)["pid"]
     messages = []

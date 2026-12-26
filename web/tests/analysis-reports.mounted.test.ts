@@ -298,14 +298,14 @@ describe('Report panel', () => {
     expect(view.text()).toContain('the result will go without: True lumen.');
   });
 
-  it('offers an MR only body stats, which needs no segments: Measure alone, nothing about segmenting', async () => {
+  it('offers an MR body stats, which needs no segments, and the lesion search: Measure alone, nothing about segmenting', async () => {
     // A CT-only choice remembered from another scan neither shows here nor is forgotten.
     localStorage.setItem('scan3d-analysis-choice-v1', 'aorta');
     const noNeeds = status({ id: 'body_stats', title: 'Body stats', engine: 'TotalSegmentator body stats', needs: [] });
     const detail = vi.spyOn(reportsApi, 'detail').mockResolvedValue({ report: noNeeds, analyses: [] });
     const view = mount(AnalysisPanel, () => ({ caseId: 'c1', revision: scanAlone, native: true, modality: 'MR' }));
     await settled();
-    expect(view.all(element => element.tagName === 'OPTION').map(option => option.textContent.trim())).toEqual(['Body stats']);
+    expect(view.all(element => element.tagName === 'OPTION').map(option => option.textContent.trim())).toEqual(['Body stats', 'Find a described lesion']);
     expect(detail).toHaveBeenLastCalledWith('c1', 'r1', 'body_stats', expect.anything());
     expect(view.button('Measure')).toBeDefined();
     expect(view.button('Segment and measure')).toBeUndefined();

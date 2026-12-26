@@ -355,3 +355,25 @@ class InteractivePredict(InteractiveGeneration):
 
 class InteractiveDiscard(Input):
     expected_generation: int = Field(ge=0)
+
+
+class LesionSearch(Input):
+    revision_id: str
+    # The route bounds it, because a schema refusal would repeat the typed text.
+    text: str
+    sources: list[str] | None = Field(None, max_length=64)
+    anatomy: bool = True
+    inference_path: str | None = Field(default=None, max_length=32, pattern=ID_PATTERN)
+
+
+class LesionDraft(Input):
+    revision_id: str
+    method: Literal["nninteractive", "direct"] = "nninteractive"
+
+
+class LesionVerdict(Input):
+    """Which candidate was right, that none was, or, with a null outcome, that the verdict is withdrawn."""
+
+    outcome: Literal["candidate", "none"] | None
+    rank: int | None = Field(None, ge=1)
+    point_ras: list[float] | None = Field(None, min_length=3, max_length=3)

@@ -322,6 +322,32 @@ describe('shared native Cornerstone MPR ownership', () => {
     current.release();
   });
 
+  it("does not report the tool's own starting centre as a move the reader made", async () => {
+    const owner = await CornerstoneMPR.createSource(source(), { maxBytes: 1024 * 1024 });
+    owners.push(owner);
+    // Like Cornerstone, turning the crosshair on or off recomputes its centre and announces it.
+    const announce = () =>
+      fake.core.eventTarget.dispatchEvent(Object.assign(new Event('crosshair'), { detail: { toolGroupId: groupId, toolCenter: [0, 0, 0] } }));
+    let groupId = '';
+    const create = fake.tools.ToolGroupManager.createToolGroup;
+    const spy = vi.spyOn(fake.tools.ToolGroupManager, 'createToolGroup').mockImplementation((id: string) => {
+      groupId = id;
+      const group = create(id);
+      group.setToolPassive.mockImplementation(announce);
+      group.setToolEnabled.mockImplementation(announce);
+      return group;
+    });
+    const point = vi.fn();
+    await owner.attachMPR(hosts(), { point });
+    owner.setCrosshairs(false);
+    owner.setCrosshairs(true);
+    expect(point).not.toHaveBeenCalled();
+    // A drag of the crosshair still is one.
+    announce();
+    expect(point).toHaveBeenCalledOnce();
+    spy.mockRestore();
+  });
+
   it('restores source-native edit orientation when the review panel reattaches', async () => {
     const owner = await create();
     owner.setNativeReview(true);

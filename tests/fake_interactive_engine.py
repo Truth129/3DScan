@@ -10,6 +10,8 @@ import signal
 import sys
 import time
 
+import numpy as np
+
 from scan3d import imaging
 from scan3d.config import device_request
 from scan3d.segmentation import _device_info
@@ -78,6 +80,21 @@ class Engine:
 
     def refine(self, prompts, progress, cancelled, session_key):
         return {}
+
+    def find(self, ct_path, phrase, output_path, progress, cancelled):
+        self.requests += 1
+        progress("Finding with the fake model")
+        if phrase == "nothing":
+            raise ValueError("Fake phrase refused")
+        while phrase == "cooperative":
+            if cancelled():
+                raise InterruptedError("Fake search cancelled")
+            time.sleep(0.01)
+        image, _ = imaging._image(ct_path)
+        mask = np.zeros(image.shape, dtype=np.uint8)
+        mask[2, 2, 2] = 1
+        imaging._save_mask(mask, image, output_path)
+        return {"pid": os.getpid(), "requests": self.requests, "warm": self.warm, "phrase": phrase}
 
     def release(self):
         self.warm = False

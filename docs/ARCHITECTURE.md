@@ -64,6 +64,8 @@ viewer rather than replacing one.
 | `scan3d/print_meshes.py`, `print_exports.py`                            | 3D print surfaces, 3MF and STL files, and their job     |
 | `scan3d/coronary.py`, `vessel_geometry.py`, `ffr_physics.py`            | Research CT-FFR job, centrelines and areas, pressure    |
 | `scan3d/lumen_ct.py`                                                    | Lumen mask widths corrected from the CT values          |
+| `scan3d/lesion_search.py`, `lesion_text.py`                             | Lesion search job, sources, verdicts; reading the text  |
+| `scan3d/lesion_candidates.py`, `lesion_ranking.py`                      | Candidate lesions' geometry, and ranking by the text    |
 | `scan3d/reports.py`, `*_report.py`, `report_worker.py`                  | Measurement reports, their definitions and worker       |
 | `scan3d/orthanc*.py`, `dicom_*.py`, `osirix_roi*.py`                    | Orthanc connector, DICOM SEG and view, OsiriX ROIs      |
 | `scan3d/archive/`                                                       | DICOMweb client, imports, STOW exports, C-STORE sends   |
@@ -138,6 +140,8 @@ cases/<case>/
   dicom-view-captures/   Retained 3D view captures, each named by its SHA-256
   dicom-report-images/   Retained report pages and pictures, each named by its SHA-256
   coronary/<key>/        Coronary analysis: result.json, then complete.json
+  lesions/<search>/      Lesion search: marks.npz, and mask-<rank>.nii.gz once opened
+  lesions/voxtell/<key>/ VoxTell's mask for one phrase, then complete.json
   reports/<report>/<key>/ Measurement report: pictures, result.json, then complete.json
   uploads/               Slicer corrections as received
   synthetic/             The demo phantom
@@ -146,8 +150,8 @@ orthanc-staging/         Archive downloads in progress; leftovers go at each sta
 import-uploads/          Staged browser uploads, removed after a day of inactivity
 ```
 
-SQLite holds JSON records in `cases`, `image_assets`, `revisions`, `jobs` and `review_sessions`. A
-record is committed only after its files are complete. Records store absolute paths.
+SQLite holds JSON records in `cases`, `image_assets`, `revisions`, `jobs`, `review_sessions` and
+`lesion_searches`. A record is committed only after its files are complete. Records store absolute paths.
 
 - **Image assets** describe one source image and never change. Child revisions must keep the same
   source image.
@@ -245,13 +249,14 @@ process per data directory executes jobs. [API.md](API.md#job) lists the job kin
 
 | Lane | Job kinds                                                                                |
 | ---- | ---------------------------------------------------------------------------------------- |
-| GPU  | `segment`; `review_predict` that runs nnInteractive or VoxTell                           |
+| GPU  | `segment`; `review_predict` or `lesion_search` that runs a model                         |
 | CPU  | Every other kind, including `review_predict` for direct edits or relationship-only Apply |
 
 - GPU jobs never overlap, whichever GPU they use, which keeps TotalSegmentator's shared settings and
   first-time weight downloads safe. The lane runs even when inference uses the CPU device.
 - CPU work never waits behind a segmentation. Review jobs run before queued batch work in each lane.
-- Exports, `coronary_analysis` and `report` complete their own jobs and commit no revision.
+- Exports, `coronary_analysis`, `report` and `lesion_search` complete their own jobs and commit no
+  revision.
 - A correction saved during a segmentation stays active. The segmentation fails at commit, and a
   retry from the current revision reuses its cached inference.
 
@@ -559,6 +564,46 @@ numeric libraries. It sits in
 the case folder, so Trash, Delete forever and backups treat it as they treat coronary results, and
 Clear caches does not remove it. [API.md](API.md#measurement-reports) has the routes and the result.
 
+## Lesion search
+
+Research use only. LesionLink (arXiv:2612.26666) finds candidate lesions with tools and matches each
+written finding to one. Its code is not released. This is a separate implementation of that idea with
+rules in place of the language model, and reproduces none of its results. A `lesion_search` job
+(`scan3d/lesion_search.py`):
+
+1. Reads each source's mask: the installed TotalSegmentator lesion tasks through the same cached
+   inference as **Segment**, VoxTell in the review worker, and the revision's segments whose names
+   say lesion. A source that fails or is not installed is listed as such, and the rest go on.
+2. Splits each mask into marks of voxels that share a face, as **Refine** does, so a row is the piece
+   its keep and remove component would take. Marks from different sources are one candidate when they
+   overlap by more than half of their union, or when half of the smaller lies in the larger. A large
+   mark over several of another source's stays apart, so it hides none. The size shown is one
+   source's own, the middle one by volume, never a union's.
+3. Places each candidate in the revision's organs, then in those segmented for the search. The share
+   inside an organ counts, or that of a 3 mm shell, because an organ mask can leave the lesion out.
+4. Reads the text for size, place, side, rank ("the larger of two"), density, HU and vertebral level.
+   Words it does not understand are listed.
+5. Checks every fact against every candidate and sorts them. A match is strong only when a size or
+   rank and a place are stated and everything fits. A fact that does not fit makes it weak. Nothing
+   is left out for ranking low.
+
+Rules that matter:
+
+- Geometry is in patient RAS millimetres through the full affine. Array axes only pick the acquired
+  slices.
+- The side comes from a paired organ, or else from the spine's own midline at that level. The
+  scanner's x = 0 is not the midline, so with neither the side is unknown and is not guessed.
+- "The left lobe of the liver" means segments II to IV, which cross the midline. It is never a test
+  on x, and "left" about the liver without a lobe is listed as not understood.
+- An organ nobody segmented is `not_checked`, never absent. A search never downloads a model.
+- VoxTell gets a fixed phrase from its own bank, never the typed words.
+- A candidate opened for correction is an ordinary new-segment draft whose first mask is the
+  candidate, so saved revisions never change.
+
+The record and its files go with the case in Trash and Delete forever. A database trigger removes the
+records even if an older build, which does not know the table, deletes the case.
+[API.md](API.md#lesion-search) has the routes and the result.
+
 ## Geometry rules
 
 - **Coordinates.** Every API point, seed and bound is patient RAS millimetres. Arrays keep
@@ -790,7 +835,8 @@ fails the request. The actions are:
   the change
 - Archive and export: `archive.query`, `archive.launch`, `export.slicer`, `export.html`,
   `export.seg`, `export.seg_file`, `export.view`, `export.view_file`, `export.report`,
-  `export.report_file`, `export.print`, `export.print_file`
+  `export.report_file`, `export.print`, `export.print_file`, `export.lesions`
+- Lesion search: `lesion.search`, `lesion.verdict`
 
 **Network.** 3DScan runs no DICOM listener and sends no scan to a model or license host. It makes
 only these outbound connections:

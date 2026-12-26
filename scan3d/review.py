@@ -316,6 +316,7 @@ def public_review(record):
     if record.get("new_structure"):
         result["target"] = {key: value for key, value in record["target"].items() if key != "mask_file"}
         result["preview_revision_id"] = f"review-{record['id']}-0"
+        result["seeded"] = bool(record.get("seed"))
     return result
 
 
@@ -404,8 +405,26 @@ class ReviewManager:
         # A reused draft can hold a job that has ended, which only a read settles.
         return self.get(case_id, self.store.open_review(record)["id"])
 
-    def create_structure(self, case_id, revision_id, name, group="Custom", color="#e3a35d", relationship=None, method="nninteractive"):
-        """Create an empty draft target, without changing the segmentation history."""
+    def create_structure(
+        self,
+        case_id,
+        revision_id,
+        name,
+        group="Custom",
+        color="#e3a35d",
+        relationship=None,
+        method="nninteractive",
+        *,
+        seed=None,
+        seed_mask=None,
+        measured=None,
+    ):
+        """Create a draft target, without changing the segmentation history.
+
+        It starts empty, or as `seed_mask`, a mask on this image's grid, with `seed` recording where
+        that came from and `measured` its volume and place. A seeded draft gets its mask as a first
+        result, so it can be saved as it is or corrected from there.
+        """
         method = _method(method)
 
         def label(value, maximum, field):
@@ -434,7 +453,11 @@ class ReviewManager:
         # the inference queue; no GPU work is required to create a draft.
         with (self.service.settings.data_dir / "empty-mask-generation.lock").open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            imaging._save_mask(np.zeros(image.shape, dtype=np.uint8), image, baseline)
+            if seed_mask is None:
+                imaging._save_mask(np.zeros(image.shape, dtype=np.uint8), image, baseline)
+            else:
+                baseline.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(seed_mask, baseline)
         target = dict(
             id=structure_id,
             name=name,
@@ -443,10 +466,7 @@ class ReviewManager:
             color=color.lower(),
             reference_image_id=asset["id"],
             mask_file=str(baseline),
-            volume_ml=0.0,
-            voxel_count=0,
-            centroid_ras=None,
-            bounds_ras=None,
+            **(measured or dict(volume_ml=0.0, voxel_count=0, centroid_ras=None, bounds_ras=None)),
             qc=[],
             relationship=chosen,
         )
@@ -464,7 +484,7 @@ class ReviewManager:
             job_id=None,
             candidate=None,
             candidates={},
-            options=normalize_options({"start_empty": True}),
+            options=normalize_options({"start_empty": seed_mask is None}),
             batches=[],
             relationship=chosen,
             initial_relationship=dict(INDEPENDENT),
@@ -476,8 +496,14 @@ class ReviewManager:
             schema_version=2,
             method=method,
             created_by=actor_id(),
+            **({"seed": seed} if seed else {}),
         )
-        return self.store.save("review_sessions", record)
+        self.store.save("review_sessions", record)
+        if not seed:
+            return record
+        # A copy of the seed, with its overlaps and 3D preview, on the CPU lane.
+        self.store.enqueue_review(case_id, session_id, 0, "review_predict")
+        return self.get(case_id, session_id)
 
     def get(self, case_id, session_id):
         safe_id(case_id)
@@ -566,7 +592,8 @@ class ReviewManager:
         base, selected = self._base(review)
         candidate = review.get("candidates", {}).get(match[2])
         if candidate is None and review.get("new_structure") and match[2] == "0":
-            candidate = dict(revision_id=alias, mask_file=selected["mask_file"], summary={"after_volume_ml": 0.0, "after_voxels": 0})
+            summary = {"after_volume_ml": selected["volume_ml"], "after_voxels": selected["voxel_count"]}
+            candidate = dict(revision_id=alias, mask_file=selected["mask_file"], summary=summary)
         if not candidate or candidate["revision_id"] != alias or not Path(candidate["mask_file"]).is_file():
             raise NotFound("Correction candidate not found")
         changes = _candidate_changes(candidate, selected)
@@ -802,7 +829,8 @@ class ReviewManager:
                     imaging._save_mask(np.zeros(reference.shape, dtype=np.uint8), reference, target)
                 else:
                     shutil.copyfile(mask_path, target)
-                provenance = dict(engine="mask-relationship-processing", version=__version__, reused_prediction=False, source="base_mask")
+                started_as = "lesion_search" if review.get("seed") else "base_mask"
+                provenance = dict(engine="mask-relationship-processing", version=__version__, reused_prediction=False, source=started_as)
         elif job["payload"].get("method") == "direct":
             from .direct_edit import apply_strokes
 
@@ -845,6 +873,9 @@ class ReviewManager:
         else:
             before, after, image, affine = decoded
             del decoded
+        if review.get("seed"):
+            # The segment is new to the case, so all of it is a change, the mask it started from too.
+            before = np.zeros_like(after)
         # Count in bounded chunks; avoid allocating several full CT-sized XOR,
         # addition and removal workspaces beside the model's resident tensors.
         before_flat, after_flat = before.reshape(-1), after.reshape(-1)
@@ -1008,6 +1039,8 @@ class ReviewManager:
         if is_new:
             operation["new_structure"] = {key: value for key, value in selected.items() if key != "mask_file"}
             operation["new_structure"]["relationship"] = candidate.get("relationship", INDEPENDENT)
+            if review.get("seed"):
+                operation["seed"] = review["seed"]
         self.service.stage(job, "Preparing the accepted correction and updating its surface")
         revision = self.service.build_revision(
             job["case_id"],

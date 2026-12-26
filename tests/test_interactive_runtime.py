@@ -741,6 +741,24 @@ def test_a_description_adds_or_removes_its_mask_and_only_a_history_with_one_name
     assert not {"voxtell_sha256", "text_encoder_sha256", "voxtell"} & set(plain)
 
 
+def test_a_search_finds_a_phrase_without_nninteractive_and_leaves_a_warm_correction_alone(described, tmp_path):
+    fixture, messages = described, []
+    runtime = interactive.InteractiveRuntime()
+    found = runtime.find(fixture.ct, "liver", tmp_path / "found.nii.gz", messages.append, lambda: False)
+    np.testing.assert_array_equal(nib.load(tmp_path / "found.nii.gz").dataobj, FakeVoxTell.mask(fixture.values.shape))
+    np.testing.assert_allclose(nib.load(tmp_path / "found.nii.gz").affine, nib.load(fixture.ct).affine, atol=1e-5)
+    assert found["found_voxels"] == 6 and found["device"] == "gpu:0" and "voxtell_sha256" in found and not any("liver" in message for message in messages)
+    assert not fixture.sessions  # nnInteractive was never loaded
+    point = fixture.point("one", [7, 8, 9])
+    predict(runtime, fixture, tmp_path, [point], "first.nii.gz", batches=[boundary(1)])
+    runtime.find(fixture.ct, "liver", tmp_path / "again.nii.gz", messages.append, lambda: False)
+    after = predict(runtime, fixture, tmp_path, [point, fixture.point("two", [4, 5, 6])], "second.nii.gz", batches=[boundary(1), boundary(2)])
+    assert after["reused_prompt_prefix"] and len(fixture.sessions) == 1
+    with pytest.raises(interactive.SegmentationCancelled):
+        runtime.find(fixture.ct, "liver", tmp_path / "cancelled.nii.gz", messages.append, lambda: True)
+    assert not (tmp_path / "cancelled.nii.gz").exists()
+
+
 def test_marks_after_a_description_refine_it_with_every_earlier_mark_and_a_restore_matches_the_warm_run(described, tmp_path):
     fixture = described
     prompts = [fixture.point("one", [7, 8, 9]), text(), fixture.point("two", [3, 4, 5], False)]

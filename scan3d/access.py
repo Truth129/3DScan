@@ -38,6 +38,7 @@ class Rule:
 
 _REVISION = "/api/cases/{case_id}/revisions/{revision_id}"
 _REPORT = f"{_REVISION}/reports/{{report_id}}/{{analysis_id}}"
+_LESIONS = "/api/cases/{case_id}/lesion-searches"
 _LICENSE = "/api/totalsegmentator/license"
 # Every route without {case_id}, by method and template. A {case_id} route needs an entry for an audit action or another kind.
 RULES = {
@@ -103,6 +104,13 @@ RULES = {
     ("POST", "/api/cases/{case_id}/orthanc-series"): Rule("case_archive", "case.import"),
     ("GET", "/api/cases/{case_id}/archive-series"): Rule("case_archive"),
     ("POST", "/api/cases/{case_id}/archive-series"): Rule("case_archive", "case.import"),
+    ("GET", f"{_REVISION}/lesion-sources"): Rule("case"),
+    ("GET", _LESIONS): Rule("case"),
+    ("POST", _LESIONS): Rule("case", "lesion.search"),
+    ("GET", f"{_LESIONS}/{{search_id}}"): Rule("case"),
+    ("PUT", f"{_LESIONS}/{{search_id}}/verdict"): Rule("case", "lesion.verdict"),
+    ("POST", f"{_LESIONS}/{{search_id}}/candidates/{{rank}}/draft"): Rule("case"),
+    ("GET", f"{_LESIONS}.json"): Rule("case", "export.lesions"),
     ("GET", f"{_REVISION}/slicer.zip"): Rule("case", "export.slicer"),
     ("GET", f"{_REVISION}/export.html"): Rule("case", "export.html"),
     ("POST", f"{_REVISION}/export.html"): Rule("case", "export.html"),
