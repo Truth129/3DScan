@@ -13,7 +13,8 @@ TotalSegmentator's task registry. See `.github/workflows/ci.yml`.
 
 ## Checks
 
-These are the same checks CI runs.
+Run these before you publish. GitHub runs the same checks only when somebody starts the `CI` workflow
+by hand.
 
 ```bash
 # Python

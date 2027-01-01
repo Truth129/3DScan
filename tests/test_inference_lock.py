@@ -46,7 +46,8 @@ GPU_FAMILY = frozenset(
 # pydicom imports this decoder under `except ImportError` and no child decodes DICOM, so the
 # lock leaves it out. The child below blocks it, so an unguarded import fails there as it would
 # on the NVIDIA runtime, and this list cannot hide one.
-GUARDED = ("pyjpegls",)
+# NumPy 2.6 imports pytest the same way, for its own tests.
+GUARDED = ("pyjpegls", "pytest")
 
 # A child, so that only these imports count, not pytest's or another test's. A module is judged
 # by where its file is, because extension modules appear under bare names, numpy's among them,
@@ -144,8 +145,8 @@ def test_everything_a_child_imports_is_in_the_lock():
 
 
 def test_the_closure_reports_an_import_the_lock_lacks():
-    # pytest is in every environment that runs this, and no child needs it.
-    assert unpinned(closure("pytest"))["pytest"] == ["pytest"]
+    # pytest needs iniconfig, so it is in every environment that runs this, and no child needs it.
+    assert unpinned(closure("iniconfig")) == {"iniconfig": ["iniconfig"]}
 
 
 def test_every_pin_outside_the_gpu_family_equals_the_amd_lock():

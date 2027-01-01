@@ -1,8 +1,9 @@
 name: CI
 
+# Started by hand only: these checks run locally before each publish. To check every push and pull
+# request here as well, add `push:` and `pull_request:` below.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
