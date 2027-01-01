@@ -779,10 +779,11 @@ mask it took voxels from.
 ## Analysis
 
 The **Analysis** tab shows on any saved CT or MR revision, a scan with no segments included. Choose
-**Coronary FFR**, **Aorta**, **Pulmonary arteries**, **Spine fractures**, **Body stats** or
-[**Find a described lesion**](#find-a-described-lesion) at its top; your browser remembers the
-choice. All but the last two measure from the masks of the revision shown, so a corrected mask gives
-corrected numbers once you measure again.
+**Coronary FFR**, **Aorta**, **Pulmonary arteries**, **Spine fractures**, **Body stats**,
+[**Find a described lesion**](#find-a-described-lesion) or, on CT,
+[**Findings by organ**](#findings-by-organ) at its top; your browser remembers the choice. All but the
+last three measure from the masks of the revision shown, so a corrected mask gives corrected numbers
+once you measure again.
 
 ## Aorta report
 
@@ -959,8 +960,9 @@ The best match is always first, even when it is weak:
 
 Each row gives the size on the slice, the place and side, the slice, the sources that marked it, and
 which words fit. **Not understood** lists words that had no part in the match. Select a row to move
-the slices to that lesion and outline it, and select it again to hide it. Exports wait while a
-candidate shows, because it is not saved.
+the slices to that lesion and outline it, and select it again to hide it. This leaves **Review
+segmentation**, where an unsaved draft is kept. Exports wait while a candidate shows, because it is not
+saved.
 
 - **Use this lesion** opens it under **Review segmentation** as a new segment that starts as the
   lesion found. Refine it with AI assist, or save it as it is. Nothing is saved until **Save new
@@ -999,18 +1001,30 @@ implementation, without a language model, and its results are not LesionLink's.
 
 The optional Disease Foundation model reads a CT and scores 218 findings in ten abdominal organs: the
 adrenal glands, bladder, esophagus, gallbladder, kidneys, liver, pancreas, prostate, spleen and
-stomach. It also marks where it sees each. There is no panel for it yet: start a run and read its list
-through the [API](API.md#findings-by-organ). [INSTALL.md](INSTALL.md#ai-models) has the download and
-the GPU it needs.
+stomach. It also marks where it sees each. Its license allows non-commercial use only.
+[INSTALL.md](INSTALL.md#ai-models) has the download and the GPU it needs.
 
-- Each organ lists all its findings, highest score first. Nothing is left out for a low score.
+Choose **Findings by organ** under **Analysis**, then **Score findings**. Where it cannot run, the
+panel says why. An earlier run opens by itself, and **Runs of this scan** has the others.
+
+- Each organ lists its findings, highest score first. The first three show, and **Show 19 more**, or
+  however many there are, has the rest. Nothing is left out for a low score.
+- The number before a finding is its place among all findings of the scan. The score behind it only
+  gives that order: it has no upper or lower limit, and 0 is not a threshold.
+- Select a finding to move the slices to its mask and outline it. Select it again to hide it. This
+  leaves **Review segmentation**, where an unsaved draft is kept. Exports wait while a finding shows,
+  because it is not saved.
+- **Use this lesion** opens the mask under **Review segmentation** as a new segment. Refine it with AI
+  assist, or save it as it is. Nothing is saved until **Save new segment**, and earlier revisions never
+  change.
+- A finding can score high and have no mask. The list then says why, and there is nothing to select.
 - An organ that was not scored is listed with the reason, such as one TotalSegmentator did not find.
-- A finding can score high and have no mask. The list then says why.
-- A finding's mask opens as a new segment under **Review segmentation**. Nothing is saved until **Save
-  new segment**, and earlier revisions never change.
-- The model sees a large organ at up to 3 mm, so small marks are coarse. On a public liver tumour CT
-  its mask for "lesion" overlapped the reference tumour with a Dice of 0.37.
+- One mask can have several parts. The slices go to the part nearest the middle of them all.
+- The model sees a large organ at up to 3 mm, so small marks are coarse. **Seen at** gives the size for
+  each organ. On a public liver tumour CT its mask for "lesion" overlapped the reference tumour with a
+  Dice of 0.37.
 - Only CT is read. The same scan gives the same list again.
+- The 3D view draws a finding's surface only once it is opened for correction.
 
 ## Coronary CT-FFR
 

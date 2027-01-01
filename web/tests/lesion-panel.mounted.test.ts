@@ -1,8 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { shallowRef } from 'vue';
 import AnalysisPanel from '../src/components/AnalysisPanel.vue';
 import LesionPanel from '../src/components/LesionPanel.vue';
 import { api, ApiError } from '../src/lib/api';
-import { lesionApi, placeText, sourceText, type LesionCandidate, type LesionSearch, type LesionSources } from '../src/lib/lesions';
+import {
+  lesionAlias,
+  lesionApi,
+  placeText,
+  sourceText,
+  type LesionCandidate,
+  type LesionPreview,
+  type LesionSearch,
+  type LesionSources,
+} from '../src/lib/lesions';
 import type { InteractiveReview, InteractiveStatus, Job, Revision } from '../src/types';
 import { click, deferred, mount, settled, type MountedElement } from './mounted';
 
@@ -78,6 +88,8 @@ const waiting = (state: Job['status'] = 'queued') => found(0, { id: 's2', state,
 const listed = (search: LesionSearch) => ({ ...search, candidates: search.result?.candidates.length ?? null });
 const rows = (view: ReturnType<typeof mount>) => view.all(element => element.getAttribute('data-rank') !== null);
 const showButton = (element: MountedElement) => element.descendants().find(item => item.className.includes('lesion-show'));
+/** The searches of this case, newest first. */
+const earlier = (view: ReturnType<typeof mount>) => view.all(element => element.className.includes('lesion-reopen'));
 function type(element: MountedElement | undefined, value: string) {
   (element as unknown as HTMLTextAreaElement).value = value;
   element!.dispatchEvent(new Event('input'));
@@ -289,6 +301,110 @@ describe('Find a described lesion', () => {
     late.resolve(found(2));
     await settled();
     expect(rows(view)).toHaveLength(0);
+  });
+
+  it('takes a mark off the slices when its search makes way for a new one, also one chosen while that started', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(3))]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(found(3));
+    const started = deferred<LesionSearch>();
+    vi.spyOn(lesionApi, 'start').mockReturnValue(started.promise);
+    const shown = shallowRef<LesionPreview>();
+    const view = mount(LesionPanel, () => ({ ...props, shown: shown.value?.revisionId, onShow: (next?: LesionPreview) => (shown.value = next) }));
+    await settled();
+    type(view.labelled('Finding'), '9 mm lesion');
+    await settled();
+    view.labelled('Find a described lesion')!.dispatchEvent(new Event('submit'));
+    await settled();
+    click(showButton(rows(view)[1]));
+    await settled();
+    // The old list is still the one on screen, so its mark may show.
+    expect(shown.value?.revisionId).toBe(lesionAlias('s1', 2));
+    started.resolve(waiting());
+    await settled();
+    expect(view.text()).toContain('Reading VoxTell');
+    expect(shown.value).toBeUndefined();
+  });
+
+  it('takes a mark off the slices when another search opens late, and opens only the one asked for last', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue(['s1', 's0', 's-1'].map(id => listed(found(3, { id }))));
+    const read = vi.spyOn(lesionApi, 'read').mockResolvedValue(found(3));
+    const shown = shallowRef<LesionPreview>();
+    const view = mount(LesionPanel, () => ({ ...props, shown: shown.value?.revisionId, onShow: (next?: LesionPreview) => (shown.value = next) }));
+    await settled();
+    const first = deferred<LesionSearch>(),
+      second = deferred<LesionSearch>();
+    read.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    click(earlier(view)[1]);
+    click(earlier(view)[2]);
+    click(showButton(rows(view)[1]));
+    await settled();
+    expect(shown.value?.revisionId).toBe(lesionAlias('s1', 2));
+    second.resolve(found(3, { id: 's-1' }));
+    await settled();
+    expect(shown.value).toBeUndefined();
+    click(showButton(rows(view)[1]));
+    await settled();
+    first.resolve(found(3, { id: 's0' }));
+    await settled();
+    expect(shown.value?.revisionId).toBe(lesionAlias('s-1', 2));
+    expect(earlier(view).map(element => element.getAttribute('aria-current'))).toEqual([null, null, 'true']);
+  });
+
+  it('keeps following a search when another could not be opened', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const tick = async (ms: number) => {
+      for (let index = 0; index < 4; index++) await vi.advanceTimersByTimeAsync(index ? 0 : ms);
+    };
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(waiting('running')), listed(found(3))]);
+    const read = vi.spyOn(lesionApi, 'read').mockResolvedValue(waiting('running'));
+    const view = mount(LesionPanel, () => props);
+    await tick(0);
+    const old = deferred<LesionSearch>();
+    read.mockReturnValueOnce(old.promise);
+    click(earlier(view)[1]);
+    await tick(1000);
+    // The search on screen is still read while the other is on its way.
+    expect(read).toHaveBeenCalledTimes(3);
+    old.reject(new TypeError('offline'));
+    await tick(0);
+    expect(view.text()).toContain('Reading VoxTell');
+    expect(view.text()).toContain('That search could not be opened. offline');
+    read.mockResolvedValue(found(3, { id: 's2' }));
+    await tick(1000);
+    expect(rows(view)).toHaveLength(3);
+    const calls = read.mock.calls.length;
+    await tick(10000);
+    expect(read).toHaveBeenCalledTimes(calls);
+  });
+
+  it('lists a search that started after another was opened, and keeps a verdict given while one could not be', async () => {
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(found(3)), listed(found(3, { id: 's0' }))]);
+    const read = vi.spyOn(lesionApi, 'read').mockResolvedValue(found(3));
+    const started = deferred<LesionSearch>();
+    vi.spyOn(lesionApi, 'start').mockReturnValue(started.promise);
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    type(view.labelled('Finding'), '9 mm lesion');
+    await settled();
+    view.labelled('Find a described lesion')!.dispatchEvent(new Event('submit'));
+    read.mockResolvedValue(found(3, { id: 's0' }));
+    click(earlier(view)[1]);
+    await settled();
+    started.resolve(waiting());
+    await settled();
+    expect(earlier(view)).toHaveLength(3);
+    expect(earlier(view)[2].getAttribute('aria-current')).toBe('true');
+    expect(rows(view)).toHaveLength(3);
+
+    const judged = deferred<LesionSearch>();
+    vi.spyOn(lesionApi, 'judge').mockReturnValue(judged.promise);
+    click(view.button('None of these'));
+    read.mockRejectedValueOnce(new TypeError('offline'));
+    click(earlier(view)[1]);
+    await settled();
+    judged.resolve(found(3, { id: 's0', verdict: { outcome: 'none' } as LesionSearch['verdict'] }));
+    await settled();
+    expect(view.button('✓ None of these')).toBeTruthy();
   });
 
   it('shows why a request was refused', async () => {

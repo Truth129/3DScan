@@ -26,7 +26,8 @@ other service.
   for lesion candidates anywhere on a CT. With
   [a second GPU](docs/INSTALL.md#add-a-second-gpu), choose which one each AI job runs on.
 - **Findings by organ:** the optional Disease Foundation scores 218 findings in ten abdominal organs
-  on a CT and marks where it sees each, through the [API](docs/API.md#findings-by-organ).
+  on a CT and marks where it sees each. The list shows every finding, highest score first, and any
+  mask can be opened to refine.
 - **Corrections:** nnInteractive prompts, a structure found from a description in words with
   VoxTell, direct mask edits, scissors and recipes, with exact undo.
 - **Library:** one library for everyone signed in, with search, rename, Trash with undo, and

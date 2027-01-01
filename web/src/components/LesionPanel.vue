@@ -90,37 +90,44 @@ const failure = (reason: unknown, fallback: string) => (reason instanceof Error 
 let controller: AbortController | undefined,
   timer: number | undefined,
   unmounted = false;
-/** Moves when the case or the search on screen changes, so a late reply cannot replace what came after it. */
+/** Moves when the case changes or another search is asked for, so a late reply cannot replace what came after it. */
 let turn = 0;
+/** Moves with every install, so only the newest one is polled. Opening another leaves it alone until that has arrived. */
+let installs = 0;
 
 function install(next: LesionSearch | undefined) {
   clearTimeout(timer);
-  if (next?.id !== search.value?.id) all.value = false;
+  const from = ++installs;
+  if (next?.id !== search.value?.id) {
+    all.value = false;
+    // A mark chosen while the other search was on its way goes with its own list.
+    emit('show', undefined);
+  }
   search.value = next;
   const entry = next && listed.value.find(item => item.id === next.id);
   if (entry) Object.assign(entry, { state: next.state, verdict: next.verdict, candidates: next.result?.candidates.length ?? null });
-  if (isActive(next)) timer = window.setTimeout(() => void follow(next!.id, turn), 1000);
+  if (isActive(next)) timer = window.setTimeout(() => void follow(next!.id, from), 1000);
 }
 async function follow(id: string, from: number) {
   try {
     const next = await lesionApi.read(props.caseId, id);
-    if (from === turn && !unmounted) install(next);
+    if (from === installs && !unmounted) install(next);
   } catch (reason) {
-    if (from !== turn || unmounted) return;
+    if (from !== installs || unmounted) return;
     if (reason instanceof ApiError && reason.status === 404) error.value = 'This search is no longer available.';
     else timer = window.setTimeout(() => void follow(id, from), 3000);
   }
 }
 async function open(id: string) {
   const from = ++turn;
-  clearTimeout(timer);
   error.value = '';
-  emit('show', undefined);
   try {
     const next = await lesionApi.read(props.caseId, id);
     if (from === turn && !unmounted) install(next);
   } catch (reason) {
-    if (from === turn) error.value = failure(reason, 'The search could not be opened.');
+    if (from !== turn || unmounted) return;
+    const why = failure(reason, 'The search could not be opened.');
+    error.value = search.value ? `That search could not be opened. ${why}` : why;
   }
 }
 async function load() {
@@ -180,18 +187,19 @@ function toggle(id: string, on: boolean) {
 async function run() {
   const finding = text.value.trim();
   if (!finding || !chosen.value.length || running.value || starting.value || blocked.value) return;
-  const from = ++turn;
+  const from = ++turn,
+    reading = controller;
   starting.value = true;
   error.value = '';
-  emit('show', undefined);
   try {
     const card = picksCard.value ? pathField(paths.value, path.value) : {};
     const next = await lesionApi.start(props.caseId, props.revision.id, finding, chosen.value, anatomyChosen.value, card);
-    if (from !== turn || unmounted) return;
+    if (controller !== reading || unmounted) return;
     listed.value = [{ ...next, candidates: null }, ...listed.value];
-    install(next);
+    // Another search opened in the meantime stays. This one is in the list.
+    if (from === turn) install(next);
   } catch (reason) {
-    if (from === turn && !unmounted) error.value = failure(reason, 'The search could not start.');
+    if (controller === reading && !unmounted) error.value = failure(reason, 'The search could not start.');
   } finally {
     starting.value = false;
   }
@@ -230,14 +238,14 @@ async function use(row: LesionCandidate) {
 async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: number; point_ras?: Point } = {}) {
   const current = search.value;
   if (!current || judging.value) return;
-  const from = turn;
+  const still = () => search.value?.id === current.id && !unmounted;
   judging.value = true;
   error.value = '';
   try {
     const next = await lesionApi.judge(props.caseId, current.id, { outcome, ...more });
-    if (from === turn && !unmounted) install(next);
+    if (still()) install(next);
   } catch (reason) {
-    if (from === turn && !unmounted) error.value = failure(reason, 'The verdict could not be saved.');
+    if (still()) error.value = failure(reason, 'The verdict could not be saved.');
   } finally {
     judging.value = false;
   }

@@ -1340,11 +1340,12 @@ async function cancel() {
     if (generation === caseGeneration && job.value?.id === id) fail(reason);
   }
 }
-/** Show a candidate lesion on the slices and move every view to it, or stop showing one. */
+/** Show a candidate lesion on the slices and move every view to it, or stop showing one. Review draws only its own masks, so it is left as by View. */
 function showLesion(next: LesionPreview | undefined) {
   if (next && next.caseId !== activeCase.value?.id) return;
   lesionShown.value = next;
   if (!next) return;
+  exitReview();
   before.value = false;
   setPoint([...next.point], true);
 }

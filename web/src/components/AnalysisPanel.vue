@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import CoronaryPanel from './CoronaryPanel.vue';
+import FindingsPanel from './FindingsPanel.vue';
 import LesionPanel from './LesionPanel.vue';
 import ReportPanel from './ReportPanel.vue';
 import LandmarkReport from './LandmarkReport.vue';
@@ -42,6 +43,7 @@ const ANALYSES = [
   { id: 'spine', label: 'Spine fractures', mr: false },
   { id: 'body_stats', label: 'Body stats', mr: true },
   { id: 'lesions', label: 'Find a described lesion', mr: true },
+  { id: 'findings', label: 'Findings by organ', mr: false },
 ] as const;
 type AnalysisId = (typeof ANALYSES)[number]['id'];
 
@@ -62,10 +64,10 @@ const stored = ref(remembered());
 const choice = computed<AnalysisId>(() =>
   offered.value.some(item => item.id === stored.value) ? stored.value! : mr.value ? 'body_stats' : lumen.value ? 'coronary' : 'aorta',
 );
-/** Every analysis but Coronary FFR and the lesion search is a measurement report, drawn with its result view under its chooser label. */
+/** Every analysis but Coronary FFR, the lesion search and the findings is a measurement report, drawn with its result view under its chooser label. */
 const report = computed(() => {
   const id = choice.value;
-  return id === 'coronary' || id === 'lesions' ? undefined : { id, label: ANALYSES.find(item => item.id === id)!.label };
+  return id === 'coronary' || id === 'lesions' || id === 'findings' ? undefined : { id, label: ANALYSES.find(item => item.id === id)!.label };
 });
 // The panel checks the result's report before drawing it, so it is that report's own shape.
 const landmarkResult = (result: ReportResult) => result as AortaResult | PulmonaryResult;
@@ -121,6 +123,14 @@ onBeforeUnmount(() => {
       :case-id="caseId"
       :revision="revision"
       :point="point"
+      :shown="lesion"
+      @show="emit('lesion', $event)"
+      @draft="emit('draft', $event)"
+    />
+    <FindingsPanel
+      v-if="choice === 'findings'"
+      :case-id="caseId"
+      :revision="revision"
       :shown="lesion"
       @show="emit('lesion', $event)"
       @draft="emit('draft', $event)"
