@@ -55,6 +55,7 @@ class NnunetModel:
     # helper finds the liver instead (scan3d/liver_crop.py), and labels names the one label read from it.
     # "voxtell" finds a described structure in AI assist (scan3d/voxtell_engine.py), and "text_encoder"
     # is its optional encoder for descriptions outside its phrase bank; neither is a Segment task.
+    # "disease_foundation" scores diseases organ by organ (scan3d/disease_findings.py), and is none either.
     engine: str = "nnunet"
     # Several zips under url, by name, each with its SHA-256; each pinned file comes from the first zip holding it.
     archives: dict[str, str] = field(default_factory=dict)
@@ -85,6 +86,8 @@ class NnunetModel:
     header_spacing: bool = False
     # Record what PANTHER's own shape filter would say of the mask (scan3d/panther.py). Nothing acts on it.
     shape_filter: bool = False
+    # For a model published in two places: the folder URL of each top folder in files that does not come from url.
+    urls: dict[str, str] = field(default_factory=dict)
 
     @property
     def display_name(self) -> str:
@@ -675,6 +678,38 @@ MODELS = {
                 "model.safetensors.index.json": "9d130c7f24fa1f9a2a7e19fad42c7d6d2d6fea31b180bdf3e8aac1924c26c39a",
                 "model-00001-of-00002.safetensors": "e70bfe3c970523fb7ef4eddffed2254ce3f1e7150c3de2af4342de129dd756f8",
                 "model-00002-of-00002.safetensors": "ed1b87c8e9eb7e535a1a155e4fd00d9f4dba80e58a6db48a4c9f82cede7079c1",
+            },
+        ),
+        NnunetModel(
+            id="disease_foundation",
+            name="Disease Foundation",
+            version="26a2156-0660a05f",
+            label="Findings by organ (Disease Foundation)",
+            description="Scores 218 findings in ten abdominal organs on CT and marks where it sees each. Research use only, non-commercial.",
+            license="Code and weights CC BY-NC-ND 4.0, non-commercial and no derivatives (GitHub MrGiovanni/DiseaseFoundation, Hugging Face AbdomenAtlas/DiseaseFoundation)",
+            modalities=(),
+            labels=(),
+            folds=(),
+            tile_step_size=0.0,
+            url="https://huggingface.co/AbdomenAtlas/DiseaseFoundation/resolve/0660a05f7942a4db59cad418ef1138982a3e0d91/",
+            archive_sha256="",
+            checkpoint="disease_foundation.pt",
+            engine="disease_foundation",
+            # Its licence allows no changed copy, so its code is fetched as it is, and none of it is in this repository.
+            urls={"code": "https://raw.githubusercontent.com/MrGiovanni/DiseaseFoundation/26a215654ce3ba55970377662c5346aed57eeb3d/"},
+            files={
+                "disease_foundation.pt": "8b76d9ce9c3af8fb1ef7ad89b1f37ab55bb57a4c3a0a8eddae2a70f7ab6a2049",
+                "prompt_bank.npz": "28d3755da4cb2a55e6b0988d57cab832d0745944584ef71ee43fec55cc456e2b",
+                "code/LICENSE.txt": "662d742b53d1f6e0f7b290c3fc823afe0551073f750bd2d81b3badb35b43db56",
+                "code/infer.py": "f52c9831d8b584f02634bf49d9512186fd3c7544d25d93e5bb9764b8a74308eb",
+                "code/disease_foundation/backbone.py": "9d2c4525f8aff9ebab042a253d5558bc884325a7f319728bbf0b8f212d3330be",
+                "code/disease_foundation/crops.py": "11a3cb099b513c44c4fbfeb8f1252f0f2dfa4875adac95b311150b0d46b13bea",
+                "code/disease_foundation/model.py": "befdd5ac2bd66f6314b3d888e8be40c122da6b27005b2fc6455a3394270deabe",
+                "code/disease_foundation/preprocess.py": "0dcd527aa07a1a16d652572e958051fcd156503d68227e8362225b86f8657cab",
+                "code/disease_foundation/prompts.py": "3a9c2f0f09d58c91a7a4cecafcd746d02571735d3378810c69d2afd972432a9b",
+                "code/disease_foundation/segment.py": "27d49a21c5019dce6fac4bf465a336be5aefa5ccf1b30fced3564570a6e24a65",
+                "code/prompts/merlin_test.yaml": "cb18d1bac8ec467e58fb59676eb0948a605ad2b0fa6cc33f9eadd0e7b6e03196",
+                "code/fits/disease_foundation_ensemble.json": "8922944b12019c6d18808ae8afeb68f46f7248fb79e3c3d337169d66455c4136",
             },
         ),
     )

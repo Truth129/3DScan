@@ -570,6 +570,10 @@ class Service:
             from .lesion_search import candidate_revision
 
             return candidate_revision(self, case_id, revision_id)
+        if revision_id.startswith("finding-"):
+            from .disease_findings import finding_revision
+
+            return finding_revision(self, case_id, revision_id)
         return self.store.revision(case_id, revision_id)
 
     def _analyze(self, ct, structure, geometry, on_decoded=None):
@@ -678,6 +682,12 @@ class Service:
 
                 # As the two above. It releases the review worker itself, and only for a model it has to run.
                 run_lesion_search(self, job)
+                return
+            elif job["kind"] == "disease_findings":
+                from .disease_findings import run as run_disease_findings
+
+                # As the three above.
+                run_disease_findings(self, job)
                 return
             elif job["kind"] == "refine":
                 revision = self._refine(job)

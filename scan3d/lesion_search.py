@@ -42,6 +42,9 @@ WHOLE_BODY = {"CT": "total", "MR": "total_mr"}
 LIVER_SEGMENTS = {"CT": "liver_segments", "MR": "liver_segments_mr"}
 COLOR = "#ffb454"
 _ALIAS = re.compile(r"lesion-([a-f0-9]{32})-([1-9][0-9]{0,5})")
+# The opened mask files this process compared with their marks, as both were then. The viewer asks for one
+# many times, and comparing decodes the whole mask.
+_CHECKED = {}
 # A segment is a source by what it is called, whichever model or reader made it.
 _LESION_LIKE = re.compile(
     r"\b(?:lesions?|nodules?|tumou?rs?|mass(?:es)?|metasta\w+|cysts?|neoplasms?|\w*carcinomas?|ha?emangiomas?|adenomas?|abscess(?:es)?|foci|focus)\b"
@@ -591,21 +594,50 @@ def _candidate(record, number):
 
 def _mask_file(service, record, number):
     """The candidate's mask on the scan's grid, written the first time it is opened."""
+    reference = service.store.revision(record["case_id"], record["revision_id"])
     folder = _folder(service, record["case_id"]) / record["id"]
-    path = folder / f"mask-{number}.nii.gz"
-    if not path.is_file():
-        reference = service.store.revision(record["case_id"], record["revision_id"])
-        image, _ = imaging._image(Path(reference["ct_file"]))
-        # As for an empty draft: a dense scan-sized array each, so one at a time across processes.
-        with (service.settings.data_dir / "empty-mask-generation.lock").open("a") as lock:
-            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-            if not path.is_file():
-                try:
-                    mask = load_mark(folder / "marks.npz", number - 1, image.shape)
-                except (OSError, KeyError, IndexError):
-                    raise NotFound("The marks of this search are missing. Search again.") from None
-                imaging._save_mask(mask, image, path)
+    return opened_mask(service, Path(reference["ct_file"]), folder, number, number - 1, "The marks of this search are missing. Search again.")
+
+
+def opened_mask(service, ct, folder, number, index, missing):
+    """One of a folder's marks as a mask file on the scan's grid, written the first time it is opened.
+
+    The mark is the record and the file only a copy of it. A file that holds anything else, such as
+    another candidate's mask, would be shown and saved under this one's name, so it is written again.
+    """
+    path, marks = folder / f"mask-{number}.nii.gz", folder / "marks.npz"
+
+    def state():
+        try:
+            return hash_file(marks), index, hash_file(path) if path.is_file() else None
+        except OSError:
+            raise NotFound(missing) from None
+
+    if _CHECKED.get(path) == state():
+        return path
+    image, affine = imaging._image(ct)
+    # As for an empty draft: a dense scan-sized array each, so one at a time across processes.
+    with (service.settings.data_dir / "empty-mask-generation.lock").open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            mask = load_mark(marks, index, image.shape)
+        except (OSError, KeyError, IndexError):
+            raise NotFound(missing) from None
+        if not _holds(path, mask, image, affine):
+            imaging._save_mask(mask, image, path)
+        _CHECKED[path] = state()
     return path
+
+
+def _holds(path, mask, image, affine):
+    """Whether a mask file is this mask on this grid."""
+    if not path.is_file():
+        return False
+    try:
+        return np.array_equal(imaging._binary_values(path, image, affine)[0], mask)
+    except Exception as exc:  # A damaged file fails in as many ways as gzip, NIfTI and the checks have.
+        log.warning("An opened mask could not be read and is written again (%s)", type(exc).__name__)
+        return False
 
 
 def _name(row):
@@ -613,19 +645,12 @@ def _name(row):
 
 
 def candidate_revision(service, case_id, alias):
-    """A read-only view of one candidate over the case's segments, as a correction candidate has.
-
-    It rests on the active revision when that shows the same image, so a list stays usable after a
-    lesion from it was saved.
-    """
+    """A read-only view of one candidate over the case's segments, as a correction candidate has."""
     match = _ALIAS.fullmatch(alias)
     if match is None:
         raise NotFound("Lesion candidate not found")
     record, number = service.store.lesion_search(case_id, match[1]), int(match[2])
     row = _candidate(record, number)
-    base = service.store.revision(case_id, service.store.get("cases", case_id).get("active_revision_id") or record["revision_id"])
-    if service.store.resolve_reference(base)["id"] != record["reference_image_id"]:
-        base = service.store.revision(case_id, record["revision_id"])
     structure = {
         "id": f"lesion:{record['id']}-{number}",
         "name": _name(row),
@@ -633,16 +658,27 @@ def candidate_revision(service, case_id, alias):
         "group": "Custom",
         "color": COLOR,
         "mask_file": str(_mask_file(service, record, number)),
-        "reference_image_id": record["reference_image_id"],
         **{key: row[key] for key in ("volume_ml", "voxel_count", "centroid_ras", "bounds_ras")},
         "qc": [],
     }
+    return candidate_view(service, case_id, alias, record, structure, "lesion_search_candidate")
+
+
+def candidate_view(service, case_id, alias, record, structure, source):
+    """A revision with one unsaved structure added. `record` names the image and revision it was found on.
+
+    It rests on the active revision when that shows the same image, so a list stays usable after a
+    lesion from it was saved.
+    """
+    base = service.store.revision(case_id, service.store.get("cases", case_id).get("active_revision_id") or record["revision_id"])
+    if service.store.resolve_reference(base)["id"] != record["reference_image_id"]:
+        base = service.store.revision(case_id, record["revision_id"])
     return {
         **base,
         "id": alias,
         "parent_id": base["id"],
-        "structures": [*base["structures"], structure],
-        "source": "lesion_search_candidate",
+        "structures": [*base["structures"], {**structure, "reference_image_id": record["reference_image_id"]}],
+        "source": source,
         "review_status": "unreviewed",
         "model_url": None,
         "model_manifest_url": None,

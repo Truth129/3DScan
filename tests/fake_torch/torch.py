@@ -59,8 +59,21 @@ class Finite:
         return True
 
 
-def device(name):
-    return name
+def device(name, index=None):
+    return name if index is None else f"{name}:{index}"
+
+
+def no_grad():
+    return nullcontext()
+
+
+def load(path, map_location=None, weights_only=True):
+    if not weights_only:
+        raise RuntimeError("torch.load was asked to run code from a file")
+    return {}
+
+
+backends = SimpleNamespace(cudnn=SimpleNamespace(allow_tf32=True), cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=True)))
 
 
 def inference_mode():
@@ -84,6 +97,7 @@ cuda = SimpleNamespace(
     device_count=lambda: len(gpus),
     get_device_name=lambda index: gpus[index][0],
     get_device_properties=properties,
+    max_memory_reserved=lambda index: 30 * 1024**3,
     synchronize=lambda device: None,
 )
 nn = SimpleNamespace(Conv3d=lambda *args, **kwargs: Finite())

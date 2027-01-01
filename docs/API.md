@@ -281,11 +281,12 @@ null for an empty mask. DICOM SEG structures also carry a `dicom_seg` provenance
   `archive_view_export` (DICOMweb), `direct_seg_export`, `direct_view_export` (C-STORE), the
   [report exports](#report-dicom-export) `orthanc_report_export`, `report_file_export`,
   `archive_report_export` and `direct_report_export`, `dicom_seg_import`, `coronary_analysis`,
-  `report`, `lesion_search` or `print_file_export` ([3D print file](#3d-print-file)).
+  `report`, `lesion_search`, `disease_findings` or `print_file_export` ([3D print file](#3d-print-file)).
   [ARCHITECTURE.md](ARCHITECTURE.md#jobs-and-lanes) lists the lanes.
 - `revision_id`: the new revision once committed, the exported one for an export, or the analysed
   one for a [coronary analysis](#coronary-analysis) or a [report](#measurement-reports), which
-  commit none. A [lesion search](#lesion-search) commits none and leaves it `null`.
+  commit none. A [lesion search](#lesion-search) and a run of [findings by organ](#findings-by-organ)
+  commit none and leave it `null`.
 - `delivery_started`: `true` once an export has started a send, through Orthanc or directly.
   Cancelling cannot then stop it.
 - `inference_path`: the [inference path](#inference-paths) frozen at queue time. `identity` is
@@ -354,6 +355,7 @@ relationship}`.
 | `GET /api/cases/{id}/revisions`, `GET`, `PATCH .../revisions/{rid}`                                                                                                                                    | Revision history, one revision, set review status                   |
 | `/api/cases/{id}/reviews/...`                                                                                                                                                                          | [Correction drafts](#session-routes)                                |
 | `/api/cases/{id}/lesion-searches/...`, `.../lesion-searches.json`                                                                                                                                      | [Lesion search](#lesion-search)                                     |
+| `/api/cases/{id}/disease-findings/...`                                                                                                                                                                 | [Findings by organ](#findings-by-organ)                             |
 
 Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 
@@ -376,6 +378,7 @@ Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 | `GET .../reports/{report}/{analysis_id}`                    | One report result                                 | No              |
 | `GET .../reports/{report}/{analysis_id}/files/{name}`       | One picture of a report result                    | No              |
 | `GET .../lesion-sources`                                    | What a [lesion search](#lesion-search) can use    | No              |
+| `GET`, `POST .../disease-findings`                          | Runs of [findings by organ](#findings-by-organ)   | No              |
 | `GET .../cinematic-reference`                               | Cardiac HU references                             | No              |
 | `GET .../slicer.zip`                                        | Slicer bundle                                     | No              |
 | `GET`, `POST .../export.html`                               | Offline HTML viewer                               | No              |
@@ -1316,7 +1319,8 @@ segments alone the CPU lane. A model's earlier output on this scan, from the sam
 
 **`GET .../revisions/lesion-{search_id}-{rank}`** is a candidate alias: a read-only view of that
 candidate over the case's segments, for the routes marked **Yes** above. Its structure ID is
-`lesion:{search_id}-{rank}`. It has no surface model.
+`lesion:{search_id}-{rank}`. It has no surface model. It and the draft below are 404 with `Search
+again.` once the search's own marks are gone, also for a candidate that was opened before.
 
 **`POST .../lesion-searches/{search_id}/candidates/{rank}/draft`** takes `{revision_id, method}` and
 returns a [ReviewSession](#reviewsession) for a new segment that starts as the candidate's mask, with
@@ -1332,6 +1336,142 @@ or `null` to withdraw. Every verdict is kept in order, and the last one counts.
 settings, candidates and verdicts. It leaves out the typed text and its words, saved segments' names,
 error texts and who gave a verdict. A `saved` source whose `settings.task` is `custom` was made by a
 reader, so leave it out when counting how often the models found a lesion.
+
+## Findings by organ
+
+Research use only, not for diagnostic use. A `disease_findings` job scores 218 findings in ten
+abdominal organs on one CT with [Disease Foundation](INSTALL.md#ai-models), and marks where it sees
+each. It commits no revision. [ARCHITECTURE.md](ARCHITECTURE.md#findings-by-organ) says how masks get
+back onto the scan.
+
+**A score is a ranking, not a probability.** It is a logit: it has no upper or lower limit, and 0 is
+not a threshold. Never show it as a percentage. Every finding is in the list, whatever it scored, and
+some are not diseases, such as "contrast excretion".
+
+**`GET .../revisions/{rid}/disease-findings`** returns `{available, reason, model, runs, notice}` for
+that revision's image. `reason` is `null` when `available`, and otherwise a sentence to show: not a CT,
+the model not installed, with the command that installs it, or no TotalSegmentator whole-body model.
+Nothing is ever downloaded by a request. `model` is `{id, name, version, license}`, and `runs` lists the
+image's runs, newest first, each as below without `result` and `notice`.
+
+**`POST .../revisions/{rid}/disease-findings`** takes no body and returns the [Job](#job), on the GPU
+lane. It answers 400 with that same `reason`, and 409 while a run of the image is queued or running.
+Of several requests at the same moment one starts a run, and the others get the 409.
+Cancel it as any job. The job's ID is the run's ID.
+
+**`GET /api/cases/{id}/disease-findings/{run_id}`** returns one run. This one is of a public CT,
+shortened:
+
+```json
+{
+  "id": "01a2d1f84b1c7298b2f71be9e5ab1a79",
+  "case_id": "01a2d1f635d372d6afb760e9cbac151e",
+  "revision_id": "01a2d1f6367470c9ba2975b5dbf616a1",
+  "reference_image_id": "79aa6d7ee7f2d2a873ba25151faacf6f",
+  "state": "completed",
+  "stage": "Complete",
+  "error": null,
+  "created_at": "2027-01-01T15:57:20.028315+00:00",
+  "summary": {
+    "findings": 265,
+    "organs_scored": 11,
+    "organs_not_scored": 1,
+    "top": {
+      "region": "liver",
+      "disease": "geographic enhancement",
+      "score": 2.454986870689303
+    }
+  },
+  "result": {
+    "format": "scan3d-disease-findings-v1",
+    "organs": [
+      {
+        "organ": "liver",
+        "id": "liver",
+        "region": "liver",
+        "state": "scored",
+        "reason": null,
+        "spacing_mm": 2.0,
+        "overlap": 0.983,
+        "findings": [
+          {
+            "rank": 1,
+            "code": "SCTID:404684003",
+            "disease": "geographic enhancement",
+            "prompt": "name:geographic enhancement",
+            "score": 2.454986870689303,
+            "no_mask_reason": "The model scored this and marked no voxel.",
+            "voxel_count": 0,
+            "volume_ml": 0.0,
+            "centroid_ras": null,
+            "point_ras": null,
+            "bounds_ras": null
+          },
+          {
+            "rank": 3,
+            "code": "SCTID:300331000",
+            "disease": "lesion",
+            "prompt": "name:lesion",
+            "score": 2.298850248718803,
+            "no_mask_reason": null,
+            "voxel_count": 986,
+            "volume_ml": 2.437,
+            "centroid_ras": [37.874, -18.356, -63.811],
+            "point_ras": [44.228, -42.188, -78.0],
+            "bounds_ras": [
+              [-34.873, -73.477, -90.5],
+              [95.205, 64.336, -5.5]
+            ]
+          }
+        ]
+      },
+      {
+        "organ": "prostate",
+        "id": "prostate",
+        "region": "prostate",
+        "state": "not_scored",
+        "reason": "TotalSegmentator marked none in this scan.",
+        "spacing_mm": null,
+        "overlap": null,
+        "findings": []
+      }
+    ]
+  },
+  "notice": "Research use only. Not for diagnostic use. A score ranks findings and is not a probability."
+}
+```
+
+- `state` and `stage` are the job's. `error` is set on a `failed` run. `summary` and `result` are `null`
+  until the run is `completed`, and `top` is `null` when no organ was scored.
+- `organs`: one entry for each organ, and for each side of the kidneys and adrenal glands. They follow
+  their best finding, and those not scored come last, each with its `reason`. `id` names the entry,
+  such as `kidney_left`, and `region` is its name to show, such as `left kidney`.
+- `spacing_mm` is the coarsest voxel the model saw the organ at, 1.0 to 3.0. `overlap` is the Dice of
+  the organ's mask sent through the model's crops and back, or `null` if its place was not certain.
+- `findings`: highest score first. `rank` counts over the whole scan from 1, and names the finding in
+  the routes below for this run only.
+- `no_mask_reason` is `null` when the finding has a mask. Otherwise it is a sentence to show, the
+  counts are 0 and the positions `null`. The model can rank a finding first and still mark no voxel,
+  because the score also draws on synonyms and the mask is that of `prompt`, the finding's own name.
+- Positions are RAS millimetres. `point_ras` is the voxel of the mask nearest its centroid, so it
+  always lies in the mask; move the slices there.
+- `result` also has `model` (version, source addresses and the SHA-256 of every file), `settings`
+  (`case_name`, device, PyTorch, `resampled_from_sheared` and the TotalSegmentator run the organ masks
+  came from), `software`, `input_sha256`, `marks_sha256`, `seconds` and `completed_at`.
+
+A run whose files are gone is 404 with `Score the findings again.`
+
+**`GET .../revisions/finding-{run_id}-{rank}`** is a candidate alias: a read-only view of that finding's
+mask over the case's segments, for the routes marked **Yes** above. Its structure ID is
+`finding:{run_id}-{rank}`. It has no surface model. A finding without a mask is 400 with its
+`no_mask_reason`.
+
+**`POST .../disease-findings/{run_id}/findings/{rank}/draft`** takes `{revision_id, method}` and returns
+a [ReviewSession](#reviewsession) for a new segment that starts as the finding's mask, as a lesion
+search's candidate does. `method` is `nninteractive`, the default, or `direct`. `revision_id` must be
+the active revision (409) and show the same image (400). The accepted revision's `operation.seed` is
+`{type: "disease_finding", run_id, rank, code, disease, score, region, model, model_version,
+mask_sha256}`.
 
 ## Measurement reports
 

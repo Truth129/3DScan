@@ -3,6 +3,7 @@
 from dataclasses import replace
 import hashlib
 import json
+import re
 from pathlib import Path
 import pickle
 import sys
@@ -494,7 +495,18 @@ def test_download_takes_the_model_from_its_folder_in_a_larger_archive(pinned, tm
 
 def test_every_pinned_model_lists_its_own_checkpoint_for_each_fold():
     for model in nnunet_models.MODELS.values():
-        assert model.engine in ("nnunet", "cas_net", "sc_crop", "voxtell", "text_encoder")
+        assert model.engine in ("nnunet", "cas_net", "sc_crop", "voxtell", "text_encoder", "disease_foundation")
+        if model.engine == "disease_foundation":
+            # Weights from one host and unchanged code from another, each by revision, and never a Segment task.
+            assert not model.modalities and not model.labels and model.checkpoint in model.files
+            assert set(model.urls) == {"code"} and all(url.endswith("/") and re.search(r"/[0-9a-f]{40}/$", url) for url in (model.url, *model.urls.values()))
+            assert {name for name in model.files if name.endswith(".py")} == {name for name in model.files if name.startswith("code/") and "." in name} - {
+                "code/LICENSE.txt",
+                "code/prompts/merlin_test.yaml",
+                "code/fits/disease_foundation_ensemble.json",
+            }
+            continue
+        assert not model.urls
         if model.engine in ("voxtell", "text_encoder"):
             # AI assist's description step and its encoder, never Segment tasks; separate files from the hub.
             assert not model.modalities and not model.labels and model.url.endswith("/") and not model.archive_sha256
@@ -613,11 +625,16 @@ def test_worker_gives_flames_only_the_voxels_hd_bet_keeps(tmp_path, monkeypatch,
     assert np.array_equal(np.asarray(mask.dataobj) > 0, nnunet_worker.native_labels(brain, back))
 
 
-def test_download_of_separate_files_publishes_only_files_that_match(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model_id", ["breastdivider", "disease_foundation"])
+def test_download_of_separate_files_publishes_only_files_that_match(tmp_path, monkeypatch, model_id):
     monkeypatch.setenv("SCAN3D_SEGMENTATION_MODELS", str(tmp_path / "models"))
-    model = nnunet_models.MODELS["breastdivider"]
-    served = {f"{model.url}{name}": f"stand-in {name}".encode() for name in model.files}
-    model = replace(model, files={name: sha256(served[model.url + name]) for name in model.files})
+    model = nnunet_models.MODELS[model_id]
+    # A file in a folder with its own URL comes from there, without the folder's name.
+    sources = {name: model.urls.get(name.partition("/")[0], "") + name.partition("/")[2] for name in model.files if name.partition("/")[0] in model.urls}
+    sources = {name: sources.get(name, model.url + name) for name in model.files}
+    served = {url: f"stand-in {name}".encode() for name, url in sources.items()}
+    model = replace(model, files={name: sha256(served[url]) for name, url in sources.items()})
+    last = list(model.files)[-1]
 
     class Response:
         def __init__(self, url, **_):
@@ -638,8 +655,8 @@ def test_download_of_separate_files_publishes_only_files_that_match(tmp_path, mo
     monkeypatch.setattr(download.requests, "get", Response)
     target = nnunet_models.model_dir(model)
     target.parent.mkdir(parents=True)
-    with pytest.raises(RuntimeError, match="plans.json failed"):
-        download.install_files(replace(model, files={**model.files, "plans.json": "0" * 64}), target)
+    with pytest.raises(RuntimeError, match=f"{last} failed"):
+        download.install_files(replace(model, files={**model.files, last: "0" * 64}), target)
     assert not target.exists()
     download.install_files(model, target)
     assert sorted(path.relative_to(target).as_posix() for path in target.rglob("*") if path.is_file()) == sorted(model.files)

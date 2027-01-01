@@ -374,6 +374,22 @@ noncommercial use and needs about 1.2 GB:
 .venv/bin/python scripts/download_segmentation_model.py panther_lesion_candidates
 ```
 
+**Disease Foundation** is an optional CT model that scores findings in ten abdominal organs and marks
+where it sees each ([Findings by organ](USER_GUIDE.md#findings-by-organ)). It is for noncommercial use
+and needs about 0.25 GB of disk:
+
+```bash
+.venv/bin/python scripts/download_segmentation_model.py disease_foundation
+```
+
+- Its weights come from Hugging Face and its code from GitHub, each at a fixed revision. Its license
+  allows no changed copy, so leave the files as they are.
+- It needs a GPU with about 32 GB of memory. It was tried on a 32 GB AMD Radeon AI PRO R9700 only,
+  where it took up to 31 GiB, so close other programs that use the card. It does not run on the CPU,
+  and a run that fails is never moved to another device.
+- It finds the organs with TotalSegmentator's **Whole body** model, which has to be there already.
+  Running that once from **Segment** downloads it.
+
 The weights go to `.runtime/segmentation-models/`. Every file is checked against a pinned SHA-256
 when it is downloaded and before each run, and a checkpoint that asks to run code is refused even
 then. Requests never download them.

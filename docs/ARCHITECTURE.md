@@ -66,6 +66,7 @@ viewer rather than replacing one.
 | `scan3d/lumen_ct.py`                                                    | Lumen mask widths corrected from the CT values          |
 | `scan3d/lesion_search.py`, `lesion_text.py`                             | Lesion search job, sources, verdicts; reading the text  |
 | `scan3d/lesion_candidates.py`, `lesion_ranking.py`                      | Candidate lesions' geometry, and ranking by the text    |
+| `scan3d/disease_findings.py`, `disease_worker.py`                       | Findings by organ: the job, and the model's own process |
 | `scan3d/reports.py`, `*_report.py`, `report_worker.py`                  | Measurement reports, their definitions and worker       |
 | `scan3d/orthanc*.py`, `dicom_*.py`, `osirix_roi*.py`                    | Orthanc connector, DICOM SEG and view, OsiriX ROIs      |
 | `scan3d/archive/`                                                       | DICOMweb client, imports, STOW exports, C-STORE sends   |
@@ -142,6 +143,8 @@ cases/<case>/
   coronary/<key>/        Coronary analysis: result.json, then complete.json
   lesions/<search>/      Lesion search: marks.npz, and mask-<rank>.nii.gz once opened
   lesions/voxtell/<key>/ VoxTell's mask for one phrase, then complete.json
+  findings/<run>/        Findings by organ: result.json, marks.npz, worker.log, and mask-<rank>.nii.gz
+                         once opened
   reports/<report>/<key>/ Measurement report: pictures, result.json, then complete.json
   uploads/               Slicer corrections as received
   synthetic/             The demo phantom
@@ -249,14 +252,14 @@ process per data directory executes jobs. [API.md](API.md#job) lists the job kin
 
 | Lane | Job kinds                                                                                |
 | ---- | ---------------------------------------------------------------------------------------- |
-| GPU  | `segment`; `review_predict` or `lesion_search` that runs a model                         |
+| GPU  | `segment`, `disease_findings`; `review_predict` or `lesion_search` that runs a model     |
 | CPU  | Every other kind, including `review_predict` for direct edits or relationship-only Apply |
 
 - GPU jobs never overlap, whichever GPU they use, which keeps TotalSegmentator's shared settings and
   first-time weight downloads safe. The lane runs even when inference uses the CPU device.
 - CPU work never waits behind a segmentation. Review jobs run before queued batch work in each lane.
-- Exports, `coronary_analysis`, `report` and `lesion_search` complete their own jobs and commit no
-  revision.
+- Exports, `coronary_analysis`, `report`, `lesion_search` and `disease_findings` complete their own jobs
+  and commit no revision.
 - A correction saved during a segmentation stays active. The segmentation fails at commit, and a
   retry from the current revision reuses its cached inference.
 
@@ -599,10 +602,51 @@ Rules that matter:
 - VoxTell gets a fixed phrase from its own bank, never the typed words.
 - A candidate opened for correction is an ordinary new-segment draft whose first mask is the
   candidate, so saved revisions never change.
+- `marks.npz` is the record, and `mask-<rank>.nii.gz` only a copy of one mark. Before the copy is shown
+  or opened as a draft it is compared with its mark, and written again if it differs. Each process
+  compares a file once, and again when either file changes. Findings by organ use the same code.
 
 The record and its files go with the case in Trash and Delete forever. A database trigger removes the
 records even if an older build, which does not know the table, deletes the case.
 [API.md](API.md#lesion-search) has the routes and the result.
+
+## Findings by organ
+
+Research use only. A `disease_findings` job (`scan3d/disease_findings.py`) runs Disease Foundation
+(arXiv:2612.41372) on one CT:
+
+1. Checks every file of the model against its pinned SHA-256, then the GPU. A CPU is refused.
+2. Takes the organ masks from TotalSegmentator's `total` task, through the same cached inference as
+   **Segment**.
+3. Runs the model in a process of its own (`scan3d/disease_worker.py`), because PyTorch reads the memory
+   setting it needs only as it starts. The review worker exits first. A failure ends the job, and no
+   other device is tried.
+4. Saves every finding with its score, and every mask on the scan's own grid.
+
+Rules that matter:
+
+- **License.** The model's code and weights are CC BY-NC-ND 4.0. They are run as downloaded, and none of
+  that code may be added here, also not rewritten. `tests/fake_disease_foundation` only has the same
+  function names.
+- **Loading.** The model's code asks PyTorch for the loader that can run code from a file. The worker
+  makes that `weights_only=True`.
+- **Same answer again.** The model places its crops by the case's name, so every scan is given the same
+  name.
+- **Place.** The model returns masks without their position. The worker sends images of voxel positions
+  through the model's own crop step to learn where each crop lies. Then each organ's mask goes there and
+  back. If it overlaps itself by less than 0.8, or fits better one step to any side, that organ keeps
+  its scores and gets no masks, with the reason.
+- **What that check can miss.** An error smaller than the scan's own voxel, or the crop's if that is
+  larger. On ten public scans, each organ was put 2 and 4 mm wrong on purpose along each axis. Every
+  4 mm error was caught. Of the 2 mm ones 87 of 648 passed, all but one of them along 5 mm slices.
+- **Sheared scans.** SimpleITK, which the model reads with, cannot hold a sheared grid. The worker
+  resamples such a scan to a right-angled grid for the model, and puts the masks back on the scan's own.
+  Both grids share the scan's first and last slice, so a voxel counts as outside only when it is more
+  than a millionth of a voxel beyond them. Otherwise rounding alone could drop a whole end slice.
+
+A run is its job's row and a folder, with no table of its own, so an older build opens the library as
+before. Both go with the case in Trash and Delete forever.
+[API.md](API.md#findings-by-organ) has the routes and the result.
 
 ## Geometry rules
 
@@ -837,6 +881,7 @@ fails the request. The actions are:
   `export.seg`, `export.seg_file`, `export.view`, `export.view_file`, `export.report`,
   `export.report_file`, `export.print`, `export.print_file`, `export.lesions`
 - Lesion search: `lesion.search`, `lesion.verdict`
+- Findings by organ: `findings.run`
 
 **Network.** 3DScan runs no DICOM listener and sends no scan to a model or license host. It makes
 only these outbound connections:
@@ -848,7 +893,7 @@ only these outbound connections:
   `SCAN3D_DICOM_DESTINATIONS_FILE` is set
 - TotalSegmentator's license check when a key is saved, and its weight download the first time a
   task runs
-- the nnInteractive, nnU-Net, VoxTell and text encoder model downloads, only when
+- the nnInteractive, nnU-Net, VoxTell, text encoder and Disease Foundation model downloads, only when
   `scripts/download_interactive_model.py` or `scripts/download_segmentation_model.py` runs
 
 DICOM sends are unencrypted unless a destination sets `tls`, and Orthanc and DICOMweb traffic is

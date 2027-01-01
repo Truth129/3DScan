@@ -70,7 +70,8 @@ def install_files(model, target: Path):
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         partial = destination.with_name(destination.name + ".part")
-        fetch(model.url + posixpath.join(model.archive_folder, name), partial, resume=True)
+        folder, _, rest = name.partition("/")
+        fetch(model.urls[folder] + rest if folder in model.urls else model.url + posixpath.join(model.archive_folder, name), partial, resume=True)
         if hash_file(partial) != expected:
             partial.unlink()  # The next run fetches it from the start rather than resume a bad file.
             raise RuntimeError(f"{model.name} file {name} failed its pinned checksum")

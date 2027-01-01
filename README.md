@@ -25,6 +25,8 @@ other service.
   the left and right breast on MRI, the MAMA-MIA model for breast tumours on DCE MRI, and PANTHER
   for lesion candidates anywhere on a CT. With
   [a second GPU](docs/INSTALL.md#add-a-second-gpu), choose which one each AI job runs on.
+- **Findings by organ:** the optional Disease Foundation scores 218 findings in ten abdominal organs
+  on a CT and marks where it sees each, through the [API](docs/API.md#findings-by-organ).
 - **Corrections:** nnInteractive prompts, a structure found from a description in words with
   VoxTell, direct mask edits, scissors and recipes, with exact undo.
 - **Library:** one library for everyone signed in, with search, rename, Trash with undo, and
@@ -106,6 +108,9 @@ AI models are separate downloads with their own terms, which you must accept you
 - **PANTHER:** treat it as **noncommercial**. The weights and code are marked Apache-2.0, but were
   trained on the FLARE pan-cancer CT data, which is CC BY-NC 4.0. Its shape filter's arithmetic is
   adapted in `scan3d/panther.py`.
+- **Disease Foundation:** the code and weights are **CC BY-NC-ND 4.0, which is noncommercial and allows
+  no changed copies**. Both are downloaded as published and run unchanged, and none of its code is in
+  this repository. Its authors state that patents are pending.
 - **BreastDivider:** the weights are **CC BY-NC-SA 4.0, which is noncommercial**, and the code is
   Apache-2.0.
 - **FLAMeS and HD-BET:** the weights are **CC BY-NC 4.0, which is noncommercial**. HD-BET's code

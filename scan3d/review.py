@@ -829,7 +829,7 @@ class ReviewManager:
                     imaging._save_mask(np.zeros(reference.shape, dtype=np.uint8), reference, target)
                 else:
                     shutil.copyfile(mask_path, target)
-                started_as = "lesion_search" if review.get("seed") else "base_mask"
+                started_as = review["seed"]["type"] if review.get("seed") else "base_mask"
                 provenance = dict(engine="mask-relationship-processing", version=__version__, reused_prediction=False, source=started_as)
         elif job["payload"].get("method") == "direct":
             from .direct_edit import apply_strokes

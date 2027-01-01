@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -683,6 +684,55 @@ def test_marks_that_have_gone_say_so(case):
     found = search(case, "18 mm lesion in segment VI", sources=["voxtell"])
     (case.service.settings.data_dir / "cases" / case.case_id / "lesions" / found["id"] / "marks.npz").unlink()
     response = case.client.get(f"{case.base}/revisions/lesion-{found['id']}-1")
+    assert response.status_code == 404 and "Search again" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("change", ["another", "cut", "moved"])
+@pytest.mark.parametrize("restarted", [True, False])
+def test_an_opened_mask_that_is_not_its_candidate_is_written_again(case, monkeypatch, change, restarted):
+    case.models.masks = {"voxtell": truth(case)}
+    found = search(case, "18 mm lesion in segment VI", sources=["voxtell"])
+    folder = case.service.settings.data_dir / "cases" / case.case_id / "lesions" / found["id"]
+    own, other = folder / "mask-1.nii.gz", folder / "mask-2.nii.gz"
+
+    def shown(number):
+        structure = case.service.ct_revision(case.case_id, f"lesion-{found['id']}-{number}")["structures"][-1]
+        return imaging._binary(Path(structure["mask_file"]))
+
+    want, image, affine = shown(1)
+    assert not (want & shown(2)[0]).any()
+
+    def spoil():
+        if change == "another":
+            shutil.copyfile(other, own)
+        elif change == "cut":
+            own.write_bytes(own.read_bytes()[:-40])
+        else:
+            nib.save(nib.Nifti1Image(want.astype(np.uint8), affine + np.outer((1, 0, 0, 0), (0, 0, 0, 5))), own)
+        if restarted:
+            monkeypatch.setattr(lesion_search, "_CHECKED", {})
+
+    spoil()
+    mask, _, where = shown(1)
+    np.testing.assert_array_equal(mask, want)
+    np.testing.assert_allclose(where, affine)
+    spoil()
+    draft = case.client.post(f"{case.searches}/{found['id']}/candidates/1/draft", json={"revision_id": case.revision_id}).json()
+    baseline = Path(case.service.store.get("review_sessions", draft["id"])["target"]["mask_file"])
+    np.testing.assert_array_equal(imaging._binary(baseline, image, affine)[0], want)
+    # One that still fits is left as it is.
+    before = own.stat().st_mtime_ns
+    shown(1)
+    assert own.stat().st_mtime_ns == before
+
+
+def test_an_opened_mask_is_not_shown_without_the_marks_that_prove_it(case):
+    case.models.masks = {"voxtell": truth(case)}
+    found = search(case, "18 mm lesion in segment VI", sources=["voxtell"])
+    alias = f"{case.base}/revisions/lesion-{found['id']}-1"
+    assert case.client.get(alias).status_code == 200
+    (case.service.settings.data_dir / "cases" / case.case_id / "lesions" / found["id"] / "marks.npz").unlink()
+    response = case.client.get(alias)
     assert response.status_code == 404 and "Search again" in response.json()["detail"]
 
 

@@ -51,6 +51,11 @@ describe('case job recovery', () => {
     const reader = { job: vi.fn().mockResolvedValue(analysis), jobs: vi.fn().mockResolvedValue([analysis]) };
     expect(await recoverCaseJob('ct', 'analysis', reader)).toBeUndefined();
   });
+  it('leaves findings by organ alone too, because a run makes no revision', async () => {
+    const findings = { ...job('findings', 'ct', 'running'), kind: 'disease_findings' };
+    const reader = { job: vi.fn().mockResolvedValue(findings), jobs: vi.fn().mockResolvedValue([findings]) };
+    expect(await recoverCaseJob('ct', 'findings', reader)).toBeUndefined();
+  });
   it('tolerates an older API without case jobs while retaining real server errors', async () => {
     const original = globalThis.fetch;
     try {

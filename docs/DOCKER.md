@@ -60,12 +60,16 @@ docker compose exec scan3d python scripts/download_segmentation_model.py sct_spi
 docker compose exec scan3d python scripts/download_segmentation_model.py totalspineseg
 docker compose exec scan3d python scripts/download_segmentation_model.py breastdivider
 docker compose exec scan3d python scripts/download_segmentation_model.py panther_lesion_candidates
+docker compose exec scan3d python scripts/download_segmentation_model.py disease_foundation
 docker compose exec scan3d python scripts/download_segmentation_model.py voxtell
 docker compose exec scan3d python scripts/download_segmentation_model.py qwen3_embedding_4b
 ```
 
 `voxtell` (about 1.8 GB) is for **Find** in AI assist. `qwen3_embedding_4b` (about 8 GB) is its
 optional text encoder, needed only for descriptions outside VoxTell's 14,194 phrases.
+
+`disease_foundation` (about 0.25 GB) is for findings by organ, and needs a GPU with about 32 GB of
+memory.
 
 The MAMA-MIA tumour model needs a sign-in to download. Copy the zip into the `/app/.runtime`
 volume, then run the same script with `mamamia_breast_tumour --archive /app/.runtime/<zip>`.

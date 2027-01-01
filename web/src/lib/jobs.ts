@@ -22,7 +22,7 @@ export const outboundExportKinds = [
   'print_file_export',
 ];
 /** Kinds a panel polls itself. None makes a revision, so the workspace never waits for one. */
-const ownPollerKinds = ['review_predict', 'coronary_analysis', 'report', 'lesion_search'];
+const ownPollerKinds = ['review_predict', 'coronary_analysis', 'report', 'lesion_search', 'disease_findings'];
 const active = (job: Job, caseId: string) =>
   job.case_id === caseId && ![...ownPollerKinds, ...outboundExportKinds].includes(job.kind) && ['queued', 'running'].includes(job.status);
 

@@ -44,7 +44,7 @@ EXPORT_KINDS = (
 
 
 def job_lane(job):
-    """TotalSegmentator, nnInteractive and VoxTell inference share the one GPU lane.
+    """TotalSegmentator, nnInteractive, VoxTell and Disease Foundation inference share the one GPU lane.
 
     Direct paint/erase/scissors, relationship-only Apply, acceptance, image
     preparation, refinement, Slicer import, include-all and a lesion search of
@@ -55,7 +55,7 @@ def job_lane(job):
     payload = job.get("payload") or {}
     inference = job["kind"] == "review_predict" and not (payload.get("relationship_only") or payload.get("method") == "direct")
     searching = job["kind"] == "lesion_search" and payload.get("models")
-    return "gpu" if job["kind"] == "segment" or inference or searching else "cpu"
+    return "gpu" if job["kind"] in ("segment", "disease_findings") or inference or searching else "cpu"
 
 
 def job_priority(job):
@@ -1025,7 +1025,8 @@ class Store:
             revision["model_manifest_url"] = f"/api/cases/{case_id}/revisions/{revision_id}/model-manifest"
         return revision
 
-    def enqueue(self, case_id, kind, payload, **fields):
+    def enqueue(self, case_id, kind, payload, *, guard=None, **fields):
+        """Queue a job. `guard` gets the case's queued and running jobs under the write lock, and raises to refuse."""
         self.get("cases", case_id)
         job = dict(
             id=identifier(),
@@ -1041,7 +1042,14 @@ class Store:
             requested_by=identity.actor_id(),
             **fields,
         )
-        return self.save("jobs", job)
+        if guard is None:
+            return self.save("jobs", job)
+        with self.connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            active = con.execute("SELECT data FROM jobs WHERE case_id=? AND status IN ('queued','running')", (case_id,)).fetchall()
+            guard([json.loads(row["data"]) for row in active])
+            con.execute("INSERT INTO jobs VALUES (?,?,?,?)", (job["id"], case_id, job["status"], json.dumps(job, allow_nan=False)))
+        return job
 
     def claim(self, lane=None):
         """Start a lane's most urgent job; queue order breaks priority ties.

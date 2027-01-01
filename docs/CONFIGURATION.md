@@ -97,7 +97,8 @@ Enabling a modality later makes series already in the library available.
 `auto` never chooses between AMD and NVIDIA, and the `N` in `gpu:N` counts within one build.
 
 `SCAN3D_SEGMENTATION_MODELS` also holds VoxTell (about 1.8 GB) and its optional text encoder
-(about 8 GB), which **Find** in AI assist reads, so size its disk for them.
+(about 8 GB), which **Find** in AI assist reads, so size its disk for them. Disease Foundation (about
+0.25 GB) is there too.
 
 `SCAN3D_INFERENCE_PATH_DIR`, when blank, means the default. Adding or moving a proof file needs no
 restart, because the app reads the folder whenever a panel opens or a job starts.

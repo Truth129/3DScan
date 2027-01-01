@@ -992,6 +992,26 @@ Limits:
 The idea is LesionLink's (arXiv:2612.26666), whose code is not released. This is 3DScan's own
 implementation, without a language model, and its results are not LesionLink's.
 
+## Findings by organ
+
+> **Research use only · not for diagnostic use.** A score puts findings in order. It is not a
+> probability, and a high one can be wrong.
+
+The optional Disease Foundation model reads a CT and scores 218 findings in ten abdominal organs: the
+adrenal glands, bladder, esophagus, gallbladder, kidneys, liver, pancreas, prostate, spleen and
+stomach. It also marks where it sees each. There is no panel for it yet: start a run and read its list
+through the [API](API.md#findings-by-organ). [INSTALL.md](INSTALL.md#ai-models) has the download and
+the GPU it needs.
+
+- Each organ lists all its findings, highest score first. Nothing is left out for a low score.
+- An organ that was not scored is listed with the reason, such as one TotalSegmentator did not find.
+- A finding can score high and have no mask. The list then says why.
+- A finding's mask opens as a new segment under **Review segmentation**. Nothing is saved until **Save
+  new segment**, and earlier revisions never change.
+- The model sees a large organ at up to 3 mm, so small marks are coarse. On a public liver tumour CT
+  its mask for "lesion" overlapped the reference tumour with a Dice of 0.37.
+- Only CT is read. The same scan gives the same list again.
+
 ## Coronary CT-FFR
 
 > **Research use only · not for diagnostic use.** CT-FFR here is an unvalidated research model.
