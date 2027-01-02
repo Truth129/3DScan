@@ -780,6 +780,46 @@ def test_missing_organs_are_segmented_to_place_lesions_and_never_saved(tmp_path,
     assert case.client.get(f"{case.base}/revisions").json() == before
 
 
+@pytest.mark.parametrize("roll", [0, 40, 180, -100])
+def test_a_rolled_patient_gets_the_same_sides_from_saved_and_from_new_organs(tmp_path, monkeypatch, roll):
+    """The lesion on the other side must never be the strong match, whichever way the organs came."""
+    lesions = [Lesion("liver_segment_2", 18.0, (-25, 0, -10)), Lesion("liver_segment_4", 18.0, (25, 0, -10))]
+    made, rows = torso(lesions, spacing=SPACING, roll=roll, half=(150, 150, 128)), []
+    for folder, saved in (("saved", ("liver", "small_bowel", "kidney", "vertebrae")), ("new", ())):
+        case = rig(tmp_path / folder, monkeypatch, made, saved=saved)
+        case.models.masks = {"voxtell": made.truth > 0}
+        found = search(case, "18 mm lesion on the right", sources=["voxtell"])
+        assert case.models.ran == ([] if saved else ["total"])
+        rows.append([(row["side"], row["strength"], row["centroid_ras"]) for row in found["result"]["candidates"]])
+        assert [row[:2] for row in rows[-1]] == [("right", "strong"), ("left", "weak")]
+        assert np.linalg.norm(np.array(rows[-1][0][2]) - lesions[1].centre_ras) < 3
+    assert rows[0] == rows[1]
+
+
+@pytest.mark.parametrize("kind", ["ras", "oblique_mirrored", "sheared"])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_kidneys_that_hide_the_roll_do_not_make_the_wrong_side_a_strong_match(tmp_path, monkeypatch, kind, sign):
+    """One kidney lies further forward, so a body rolled by 30 degrees looks rolled by half of that."""
+    lesion = Lesion("liver_segment_4", 18.0, (12 * sign, 35, -10))
+    made = torso([lesion], kind=kind, spacing=(3.0, 3.0, 4.0), roll=30 * sign, half=(150, 150, 128), kidneys=(-50 + 17 * sign, -50 - 17 * sign))
+    for folder, saved in (("saved", ("liver", "small_bowel", "kidney", "vertebrae")), ("new", ())):
+        case = rig(tmp_path / folder, monkeypatch, made, saved=saved)
+        case.models.masks = {"voxtell": made.truth > 0}
+        row = search(case, f"18 mm lesion on the {'left' if sign > 0 else 'right'}", sources=["voxtell"])["result"]["candidates"][0]
+        assert (row["side"], row["strength"]) == (None, "possible")
+
+
+@pytest.mark.parametrize("saved", [("vertebrae", "liver", "kidney_left"), ("vertebrae", "kidney")], ids=["no pair", "nothing in front"])
+def test_a_spine_alone_needs_more_anatomy_for_a_side(tmp_path, monkeypatch, saved):
+    made = torso([Lesion("liver_segment_4", 18.0, (45, 0, -10))], spacing=SPACING)
+    case = rig(tmp_path, monkeypatch, made, saved=saved)
+    case.models.masks = {"voxtell": made.truth > 0}
+    unplaced = search(case, "18 mm lesion on the right", sources=["voxtell"], anatomy=False)["result"]["candidates"][0]
+    assert (unplaced["side"], unplaced["strength"], unplaced["checks"][1]["verdict"]) == (None, "possible", "not_checked")
+    placed = search(case, "18 mm lesion on the right", sources=["voxtell"])["result"]["candidates"][0]
+    assert case.models.ran == ["total"] and (placed["side"], placed["strength"]) == ("right", "strong")
+
+
 def test_anatomy_that_cannot_run_leaves_the_place_unchecked(tmp_path, monkeypatch):
     case = rig(tmp_path, monkeypatch, saved=())
     monkeypatch.setattr(segmentation, "task_installed", lambda task, **_: task == "total")

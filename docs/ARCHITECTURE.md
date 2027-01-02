@@ -618,7 +618,24 @@ Rules that matter:
 - Geometry is in patient RAS millimetres through the full affine. Array axes only pick the acquired
   slices.
 - The side comes from a paired organ, or else from the spine's own midline at that level. The
-  scanner's x = 0 is not the midline, so with neither the side is unknown and is not guessed.
+  scanner's x = 0 is not the midline, and its x axis is not the patient's left to right in a rolled body.
+  The three pairs of kidneys, hips, femurs, scapulae, clavicles or ribs nearest the lesion's level tell the
+  roll. A pair counts when neither side is twice as large as the other, and most of them must agree.
+  - One pair can miss the roll by 15°, and two or three that agree by 10°. Where that could change the side,
+    it is `midline` or unknown.
+  - The exception is a roll of at most 7.5° that two or three pairs agree on. It is taken for a body that lies
+    flat, because this doubt would cost such bodies a tenth of their sides. So in a body rolled by up to about
+    20° whose organs hide the roll, a lesion near the midline can still get the wrong side.
+  - Up to 15° the scanner's axis still gives the distance from the midline, because the organs of a person
+    lying flat differ by that much too. If the two axes put the lesion on different sides, it is `midline` or
+    unknown.
+  - Beyond 15° the pairs' axis is used. The side is also unknown where the next check puts the lesion on
+    the other side.
+  - The liver, bowel, heart, sternum and other organs in front of the spine must lie in front of it by the
+    pairs' left and right. In public CTs turned by 180°, TotalSegmentator itself took left for right, and
+    only this shows it. It does not correct the organ's own name, or the side of a lesion inside that organ.
+  - Without a spine, such a pair or an organ in front, the side is unknown and is not guessed. A search that
+    may segment missing organs then runs TotalSegmentator's `total` task (`total_mr` on MRI).
 - "The left lobe of the liver" means segments II to IV, which cross the midline. It is never a test
   on x, and "left" about the liver without a lobe is listed as not understood.
 - An organ nobody segmented is `not_checked`, never absent. A search never downloads a model.

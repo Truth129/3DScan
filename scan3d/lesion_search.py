@@ -26,7 +26,7 @@ from . import __version__, candidate_scores, identity, imaging, inference_paths,
 from .errors import NotFound
 from .fileio import atomic_destination, atomic_json, hash_file
 from .identifiers import identifier
-from .lesion_candidates import Scene, load_mark, merge, same_mark, save_marks, size, slice_axis, split
+from .lesion_candidates import Scene, load_mark, merge, same_mark, save_marks, size, slice_axis, split, tells_side, world
 from .lesion_ranking import rank
 from .lesion_text import read_finding
 from .store import now, safe_id
@@ -191,13 +191,12 @@ def _place(structure):
 def _missing_anatomy(finding, revision, modality):
     """The tasks whose organs the text needs and this revision does not hold."""
     names = {name for structure in revision["structures"] if (name := _place(structure))}
-    spine = any(name.startswith("vertebrae_") for name in names)
     unmet = [fact.value for fact in finding.facts if fact.kind == "region" and not any(set(option) <= names for option in fact.value)]
     segments = any(name.startswith("liver_segment_") for options in unmet for name in options[0])
     whole = any(not name.startswith("liver_segment_") for options in unmet for name in options[0])
     level = finding.get("level")
-    # Without a spine no side can be given for what lies outside a paired organ.
-    whole = whole or not spine or (level is not None and f"vertebrae_{level}" not in names)
+    # Without the organs that tell it, no side can be given for what lies outside a paired organ.
+    whole = whole or not tells_side(names) or (level is not None and f"vertebrae_{level}" not in names)
     return [task for task, needed in ((WHOLE_BODY.get(modality), whole), (LIVER_SEGMENTS.get(modality), segments)) if task and needed]
 
 
@@ -515,6 +514,8 @@ class _Reader:
             if name.startswith("vertebrae_") and structure.get("centroid_ras") and structure.get("bounds_ras"):
                 low, high = structure["bounds_ras"]
                 scene.vertebra(name.removeprefix("vertebrae_"), structure["centroid_ras"], low[2], high[2])
+            elif structure.get("centroid_ras") and structure.get("voxel_count"):
+                scene.organ(name, structure["centroid_ras"], structure["voxel_count"])
             if structure.get("bounds_ras") and not scene.wanted(structure["bounds_ras"]):
                 scene.absent(name)
             else:
@@ -534,6 +535,8 @@ class _Reader:
                     if name.startswith("vertebrae_"):
                         points = np.argwhere(mask) @ self.affine[:3, :3].T + self.affine[:3, 3]
                         scene.vertebra(name.removeprefix("vertebrae_"), points.mean(axis=0), points[:, 2].min(), points[:, 2].max())
+                    elif mask.any():
+                        scene.organ(name, *_centre(mask, self.affine))
                     scene.place(name, mask)
                 held |= found.keys()
                 # A class the model looked for and left empty is a real answer: it is not in this scan.
@@ -547,6 +550,12 @@ class _Reader:
                 states.append(_failed(self.job, entry, exc))
         scene.settle_sides()
         return states
+
+
+def _centre(mask, affine):
+    """A mask's centre and voxel count, from its sums along each axis, because a large organ's voxels are many."""
+    sums = [mask.sum(axis=tuple(other for other in range(3) if other != axis)) for axis in range(3)]
+    return world(affine, [np.average(np.arange(len(each)), weights=each) for each in sums]), int(sums[0].sum())
 
 
 def _classes(task):

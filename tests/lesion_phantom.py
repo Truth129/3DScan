@@ -58,7 +58,7 @@ def _ellipsoid(p, centre, semi):
     return sum(((p[axis] - centre[axis]) / semi[axis]) ** 2 for axis in range(3)) < 1
 
 
-def _anatomy(p, part):
+def _anatomy(p, part, kidneys):
     x, y, z = p
     if part == "chest":
         right, left = _ellipsoid(p, (78, 0, 0), (55, 75, 100)), _ellipsoid(p, (-78, 0, 0), (50, 70, 95))
@@ -77,8 +77,9 @@ def _anatomy(p, part):
             "liver_segment_7": liver & (x >= 35) & ~front & high,
             "liver_segment_8": liver & (x >= 35) & front & high,
             "spleen": _ellipsoid(p, (-105, -25, 20), (28, 42, 45)),
-            "kidney_left": _ellipsoid(p, (-62, -50, -75), (27, 27, 50)),
-            "kidney_right": _ellipsoid(p, (62, -50, -75), (27, 27, 50)),
+            "kidney_left": _ellipsoid(p, (-62, kidneys[0], -75), (27, 27, 50)),
+            "kidney_right": _ellipsoid(p, (62, kidneys[1], -75), (27, 27, 50)),
+            "small_bowel": _ellipsoid(p, (-10, 30, -85), (22, 22, 22)),
         }
         levels, back = (("T11", 78), ("T12", 48), ("L1", 18), ("L2", -12), ("L3", -42), ("L4", -72), ("L5", -102)), 65
     spine = x**2 + (y + back) ** 2 < 18**2
@@ -94,6 +95,8 @@ def rotation(axis, degrees):
 def grid(kind, spacing, half, centre):
     """An affine and shape of the given kind that covers the torso."""
     directions = np.diag([-1.0, -1.0, 1.0]) if kind in {"lps", "oblique_mirrored"} else np.eye(3)
+    if kind == "feet_first":
+        directions = np.diag([-1.0, 1.0, -1.0])
     if kind in {"mirrored", "oblique_mirrored"}:
         directions = directions @ np.diag([-1.0, 1.0, 1.0])  # a left-handed grid
     if kind.startswith("oblique"):
@@ -111,14 +114,18 @@ def grid(kind, spacing, half, centre):
     return affine, shape
 
 
-def torso(lesions, part="abdomen", kind="ras", spacing=(2.0, 2.0, 2.5), offset=(35, -20, 150), roll=6, seed=4):
-    """The torso voxelised off-centre and slightly rolled in the scanner, as patients lie."""
+def torso(lesions, part="abdomen", kind="ras", spacing=(2.0, 2.0, 2.5), offset=(35, -20, 150), roll=6, seed=4, half=None, kidneys=(-50, -50)):
+    """The torso voxelised off-centre and slightly rolled in the scanner, as patients lie.
+
+    `half` is half the scan's size when the usual one would cut a body rolled further. `kidneys` is how far
+    forward the left and the right one lie, which differs in real bodies.
+    """
     rng, offset, turn = np.random.default_rng(seed), np.asarray(offset, float), rotation((0, 0, 1), roll)
-    affine, shape = grid(kind, spacing, (150, 85, 112) if part == "chest" else (145, 90, 128), offset)
+    affine, shape = grid(kind, spacing, half or ((150, 85, 112) if part == "chest" else (145, 90, 128)), offset)
     ijk = np.stack(np.meshgrid(*(np.arange(n) for n in shape), indexing="ij"))
     ras = np.tensordot(affine[:3, :3], ijk, 1) + affine[:3, 3][:, None, None, None]
     patient = np.tensordot(turn.T, ras - offset[:, None, None, None], 1)
-    organs = _anatomy(patient, part)
+    organs = _anatomy(patient, part, kidneys)
     base = -780.0 if part == "chest" else 105.0
     values = np.full(shape, 40.0, np.float32)
     for name, mask in organs.items():

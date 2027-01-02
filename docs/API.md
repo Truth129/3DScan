@@ -1337,6 +1337,12 @@ Slice indexes count from 0 along the scan's acquired axis. `slice` is where `sli
 `point_ras` and the scan's affine each time it is read, and its record is not changed. It is `null` only
 when that scan cannot be read.
 
+`side` is the patient's own, also in a rolled body. Inside a paired organ it is the side in the organ's name.
+Outside a paired organ it is `null` without a spine at the lesion's level, without a pair of organs that tells
+the roll or an organ in front of the spine, and where these leave the side in doubt
+([ARCHITECTURE.md](ARCHITECTURE.md#lesion-search)). A search keeps the `side` it was saved with. One made by an
+older build took the scanner's axis, and its `software.matching_sha256` differs. Search again for the new one.
+
 In `sources`, the entry of a scored model's own mark also has `score` and `score_missing`, as in
 [Scored candidates](#scored-candidates). Other entries have neither, and the candidate itself has none:
 its `shown` mask can be another model's, which the score does not describe. `score` has no part in `rank`

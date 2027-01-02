@@ -24,10 +24,19 @@ MIDLINE_MM = 10.0  # closer to the spine's own midline than this has no side
 SHELL_MM = 3.0  # an organ mask can leave the lesion out, so the ring this wide around it counts too
 RING_MM = (3.0, 8.0)  # surroundings a lesion's density is compared with
 SPINE_REACH_MM = 40.0  # a vertebra this far above or below still gives the midline
+ROLL_ERROR = 15.0  # degrees by which a pair of organs can miss the body's own left to right
+AGREED_ERROR = 10.0  # the same where two or three pairs agree, which in public CTs miss by more as rarely as one by 15
+FLAT_ROLL = 7.5  # a roll up to this, where pairs agree on it, is taken for a body that lies flat
+ROLL_PAIRS = 3  # the pairs nearest a lesion's level that tell the roll there, because a body can twist
 NECK = 0.06  # how deep the neck between two parts must be, as a share of the mask's depth
 COARSEN = 100_000  # voxels above which a mark's neck is looked for on every second voxel
 IN_PLACE = 0.5  # share of a candidate in a place that puts it there
 _PAIRED = re.compile(r"(?:lung|kidney|adrenal_gland|hip|femur|humerus|scapula|clavicula|gluteus|autochthon|iliopsoas|rib)(?:_\w+)?_(left|right)(?:_\d+)?")
+# Pairs whose two sides lie level when the body does. Not the lungs, which differ in shape and can collapse, nor
+# the adrenals, of which one lies further forward, nor the arms, which move.
+_LEVEL_PAIR = re.compile(r"(kidney|hip|femur|scapula|clavicula|rib)_left(_\d{1,2})?")
+# What lies in front of the spine in every body, whatever a model calls left and right.
+_IN_FRONT = frozenset(("liver", "stomach", "pancreas", "duodenum", "small_bowel", "colon", "esophagus", "heart", "trachea", "thyroid_gland", "sternum"))
 
 
 @dataclass(eq=False)
@@ -70,6 +79,17 @@ class Candidate:
     @property
     def sources(self):
         return [mark.source for mark in self.marks]
+
+
+def _level_pairs(names):
+    """The pairs among these names that can tell how far a body is rolled, as (left, right)."""
+    pairs = ((name, name.replace("_left", "_right")) for name in names if _LEVEL_PAIR.fullmatch(name))
+    return sorted(pair for pair in pairs if pair[1] in names)
+
+
+def tells_side(names):
+    """Whether structures of these names can give the side of what lies outside a paired organ."""
+    return any(name.startswith("vertebrae_") for name in names) and bool(_level_pairs(names)) and not _IN_FRONT.isdisjoint(names)
 
 
 def world(affine, ijk):
@@ -264,7 +284,7 @@ class Scene:
 
     def __init__(self, groups, affine, shape, values=None, check=lambda: None):
         self.affine, self.shape = np.asarray(affine, float), tuple(shape)
-        self.names, self._spine, self._rings = set(), {}, {}
+        self.names, self._spine, self._organs, self._rings = set(), {}, {}, {}
         self.candidates = []
         for marks in groups:
             check()
@@ -326,6 +346,10 @@ class Scene:
     def vertebra(self, level, centre, low, high):
         self._spine[level] = (np.asarray(centre, float), float(low), float(high))
 
+    def organ(self, name, centre, voxels):
+        """Where a structure other than a vertebra lies and how large it is, which tells how the body is rolled."""
+        self._organs[name] = (np.asarray(centre, float), int(voxels))
+
     def level(self, name):
         return self._spine.get(name)
 
@@ -357,10 +381,44 @@ class Scene:
         for candidate in self.candidates:
             candidate.side = self._side(candidate)
 
+    def _vertebra_at(self, height):
+        return min(self._spine.values(), key=lambda row: abs(row[0][2] - height))
+
+    def _across(self, height):
+        """The way from the body's left to its right at this height, by its paired organs, and by how many degrees
+        it can be off. The way is None when none tells."""
+        found = []
+        for pair in _level_pairs(self._organs):
+            (left, some), (right, others) = (self._organs[name] for name in pair)
+            way = (right - left)[:2]
+            # One side cut off by the scan, or a speck in place of a missing kidney, has its centre anywhere.
+            if 2 * min(some, others) > max(some, others) and way.any():
+                found.append((abs((left[2] + right[2]) / 2 - height), pair, way / np.linalg.norm(way)))
+        if not found:
+            return None, ROLL_ERROR
+        ways = np.array([way for _, _, way in sorted(found, key=lambda entry: entry[:2])[:ROLL_PAIRS]])
+        # Each can be off by the error, to either side, so two that agree are at most twice that apart.
+        alike = ways @ ways.T >= np.cos(np.radians(2 * ROLL_ERROR))
+        most = alike[np.argmax(alike.sum(axis=1))]
+        if 2 * most.sum() <= len(ways):
+            return None, ROLL_ERROR
+        way = ways[most].sum(axis=0)
+        return way / np.linalg.norm(way), AGREED_ERROR if most.sum() > 1 else ROLL_ERROR
+
+    def _ahead(self):
+        """The way from the spine to the organs in front of it, or None without one. Rough, but no name can turn it round."""
+        ways = [(self._organs[name][0] - self._vertebra_at(self._organs[name][0][2])[0])[:2] for name in sorted(_IN_FRONT & self._organs.keys())]
+        total = sum((way / np.linalg.norm(way) for way in ways if way.any()), np.zeros(2))
+        return total if total.any() else None
+
     def _side(self, candidate):
         """The patient's side: a paired organ says it outright, else the spine gives the midline.
 
-        The scanner's x = 0 is not the patient's midline, so with neither the side stays unknown.
+        The scanner's x = 0 is not the patient's midline, and its x axis is not the patient's left to right in
+        a rolled body. Paired organs tell the roll. In a body recorded back to front, TotalSegmentator can take
+        left for right, and then the organs lie behind the spine. Where anything is missing or contradicts, or
+        an error of the roll could put the lesion on the other side, the side stays unknown. The one exception is
+        a small roll that several pairs agree on: there a lesion near the midline can, rarely, get the wrong side.
         """
         for name, share in sorted(candidate.shares.items(), key=lambda item: -max(item[1])):
             if max(share) >= IN_PLACE and (paired := _PAIRED.fullmatch(name)):
@@ -368,11 +426,25 @@ class Scene:
         if not self._spine:
             return None
         s = candidate.centroid_ras[2]
-        centre, low, high = min(self._spine.values(), key=lambda row: abs(row[0][2] - s))
+        centre, low, high = self._vertebra_at(s)
         if not low - SPINE_REACH_MM <= s <= high + SPINE_REACH_MM:
             return None
-        offset = candidate.centroid_ras[0] - centre[0]
-        return "midline" if abs(offset) < MIDLINE_MM else "right" if offset > 0 else "left"
+        (across, error), ahead = self._across(s), self._ahead()
+        if across is None or ahead is None or across[0] * ahead[1] - across[1] * ahead[0] <= 0:
+            return None
+        x, y = (candidate.centroid_ras - centre)[:2]
+        right, front = x * across[0] + y * across[1], y * across[0] - x * across[1]
+        # The organs of a body that lies flat differ by this much too, so here the scanner's axis gives the distance
+        # from the midline. A body rolled further can look like this as well, and then both axes are wrong together.
+        flat = across[0] >= np.cos(np.radians(ROLL_ERROR))
+        if abs(x if flat else right) < MIDLINE_MM:
+            return "midline"
+        # Doubting a small roll that pairs agree on would cost bodies that do lie flat a tenth of their words.
+        agreed_flat = error < ROLL_ERROR and across[0] >= np.cos(np.radians(FLAT_ROLL))
+        certain = agreed_flat or abs(right) > abs(front) * np.tan(np.radians(error))
+        if certain and right * (x if flat else x * ahead[1] - y * ahead[0]) > 0:
+            return "right" if right > 0 else "left"
+        return "midline" if abs(right) < MIDLINE_MM else None
 
 
 def save_marks(path, marks):

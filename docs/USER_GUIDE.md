@@ -1011,9 +1011,16 @@ Limits:
 - A report's image number is not checked, because the prepared scan does not keep DICOM numbers.
 - If no source marked the lesion and a similar one lies nearby, the similar one can rank first as a
   strong match. So can the wrong one when the text gives a wrong side or size.
-- With neither a paired organ nor a spine segmented, the side is unknown.
-- Outside a paired organ, the side is read from the spine and assumes the patient lies flat. With the
-  body rolled 30° or more, a lesion near the midline can be given the wrong side.
+- Outside a paired organ, the side is read from the spine, a pair that shows how the body is rolled (kidneys,
+  hips, thighbones, shoulder blades, collarbones or ribs) and an organ in front of the spine, such as the
+  liver. Without them it is unknown. **Segment missing organs** finds them when the revision lacks them.
+- A lesion near the midline can have an unknown side, also when the patient lies flat. The further in front of
+  the spine it lies, the wider this zone is.
+- In a slightly rolled body, a lesion within about 30 mm of the midline can still get the wrong side, rarely.
+- In a body rolled further, this needs organs that lie so unevenly that a pair misses the roll by more than 15°,
+  or two or three agreeing pairs by more than 10°.
+- Inside a paired organ, the side is the one in the organ's name. If the patient's position was recorded
+  wrongly, for example prone as supine, TotalSegmentator can name the left kidney as the right one.
 - The 3D view draws a lesion's surface only once it is opened for correction.
 
 The idea is LesionLink's (arXiv:2612.26666), whose code is not released. This is 3DScan's own

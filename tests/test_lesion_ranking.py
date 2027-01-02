@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from scan3d import imaging
-from scan3d.lesion_candidates import Scene, _diameter, _distance, _several, load_mark, merge, save_marks, slice_axis, split
+from scan3d.lesion_candidates import Candidate, Scene, _diameter, _distance, _several, load_mark, merge, save_marks, slice_axis, split
 from scan3d.lesion_ranking import rank
 from scan3d.lesion_text import read_finding
 from lesion_phantom import GRIDS, Lesion, rotation, torso
@@ -18,9 +18,11 @@ def place(made, sources=None, organs=None, values=True):
     scene = Scene(merge(marks), made.affine, made.shape, made.values if values else None)
     for name, mask in (made.organs if organs is None else organs).items():
         scene.place(name, mask)
+        points = np.argwhere(mask) @ made.affine[:3, :3].T + made.affine[:3, 3]
         if name.startswith("vertebrae_") and mask.any():
-            points = np.argwhere(mask) @ made.affine[:3, :3].T + made.affine[:3, 3]
             scene.vertebra(name.removeprefix("vertebrae_"), points.mean(axis=0), points[:, 2].min(), points[:, 2].max())
+        elif mask.any():
+            scene.organ(name, points.mean(axis=0), len(points))
     scene.settle_sides()
     return scene
 
@@ -85,9 +87,9 @@ def test_slices_are_the_acquired_ones_whatever_their_array_axis():
 
 
 def test_the_scanner_zero_is_not_the_midline():
-    """The patient lies 75 mm off centre, so both kidneys have x > 0, and no kidney mask gives the side."""
-    made = torso([Lesion("kidney_left", 10.0), Lesion("kidney_right", 18.0)], offset=(75, -20, 150))
-    scene = place(made, organs={name: mask for name, mask in made.organs.items() if name.startswith("vertebrae")})
+    """The patient lies 75 mm off centre, so both lesions have x > 0, and neither is in a kidney."""
+    made = torso([Lesion("kidney_left", 10.0, (-55, 20, -75)), Lesion("kidney_right", 18.0, (55, 20, -75))], offset=(75, -20, 150))
+    scene = place(made)
     assert all(candidate.centroid_ras[0] > 0 for candidate in scene.candidates)
     assert {candidate.voxels > 200: candidate.side for candidate in scene.candidates} == {False: "left", True: "right"}
 
@@ -102,6 +104,194 @@ def test_the_side_is_unknown_without_a_spine_or_a_paired_organ():
 def test_a_side_far_from_the_segmented_spine_is_unknown():
     made = torso([Lesion("kidney_left", 12.0)])
     assert place(made, organs={"vertebrae_T11": made.organs["vertebrae_T11"]}).candidates[0].side is None
+
+
+# ---------------------------------------------------------------- a rolled body
+
+ROLLED = (150, 150, 128)  # half the size of a scan that a body rolled any way still fits
+NEAR = {  # just left and right of the midline, in front of the spine and behind it
+    "left": ((-25, 0, -10), (-16, -88, -10)),
+    "right": ((25, 0, -10), (16, -88, -10)),
+}
+
+
+def sides_of(**options):
+    """The side found for each lesion of NEAR, in the order left, left, right, right."""
+    lesions = [Lesion("liver_segment_4", 12.0, centre) for centres in NEAR.values() for centre in centres]
+    made = torso(lesions, half=ROLLED, **options)
+    scene = place(made)
+    assert len(scene.candidates) == 4
+    return [min(scene.candidates, key=lambda c: np.linalg.norm(c.centroid_ras - lesion.centre_ras)).side for lesion in lesions]
+
+
+@pytest.mark.parametrize("roll", [-180, -150, -120, -90, -60, -45, -30, -20, 20, 30, 45, 60, 90, 120, 150, 180])
+def test_a_rolled_body_keeps_its_own_left_and_right(roll):
+    assert sides_of(roll=roll) == ["left", "left", "right", "right"]
+
+
+@pytest.mark.parametrize("roll", [-100, 35, 180])
+@pytest.mark.parametrize("kind", [*GRIDS, "feet_first"])
+def test_a_rolled_body_keeps_its_sides_on_every_grid(kind, roll):
+    assert sides_of(roll=roll, kind=kind, spacing=(3.0, 3.0, 4.0)) == ["left", "left", "right", "right"]
+
+
+def test_a_rolled_body_does_not_make_the_wrong_side_a_strong_match():
+    made = torso([Lesion("liver_segment_4", 14.0, (25, 0, -10)), Lesion("liver_segment_2", 30.0, (-25, 0, 40))], half=ROLLED, roll=40)
+    ranked, _ = ask("14 mm lesion on the right", place(made))
+    assert (ranked[0][0].side, ranked[0][2]) == ("right", "strong")
+    assert ask("14 mm lesion on the left", place(made))[0][0][2] == "weak"
+
+
+PAIRS = {"kidney": (62, 15, -75), "hip": (70, 30, -190), "rib_12": (80, 5, 20), "rib_11": (95, 10, 50)}
+
+
+def body(points, turn=np.eye(3), pairs=PAIRS, tilt=0.0, spine=lambda z: 0.0, front=(("colon", (15, 70, -40)),), swapped=False):
+    """The sides of points in a body made of centres alone: x to its right and y to its front, from its spine.
+
+    `tilt` lifts the right one of every pair by so many degrees, as the two sides of a real body differ.
+    `swapped` gives every organ the name of the other side, as a model can in a body recorded back to front.
+    """
+    scene, offset = Scene([], np.eye(4), (1, 1, 1)), np.array([35.0, -20.0, 150.0])
+    for number, z in enumerate(range(-200, 101, 30)):
+        centre = turn @ (spine(z), 0, z) + offset
+        scene.vertebra(f"T{number}", centre, centre[2] - 13, centre[2] + 13)
+    for name, (x, y, z) in pairs.items():
+        name, _, number = name.partition("_")
+        for side, sign in (("left", 1), ("right", -1)) if swapped else (("left", -1), ("right", 1)):
+            centre = rotation((0, 0, 1), tilt) @ (sign * x, 0, 0) + (spine(z), y, z)
+            scene.organ("_".join(filter(None, (name, side, number))), turn @ centre + offset, 1000)
+    for name, centre in front:
+        scene.organ(name, turn @ centre + offset, 1000)
+    scene.candidates = [Candidate([], None, centroid_ras=turn @ np.array(point, float) + offset) for point in points]
+    scene.settle_sides()
+    return [candidate.side for candidate in scene.candidates]
+
+
+AROUND = [(x, y, -10) for x in range(-120, 121, 3) for y in range(-40, 161, 20) if x]
+
+
+def scanner_word(x):
+    return "midline" if abs(x) < 10 else "right" if x > 0 else "left"
+
+
+KIDNEY = {"kidney": PAIRS["kidney"]}
+
+
+@pytest.mark.parametrize(("pairs", "error"), [(PAIRS, 10), (KIDNEY, 15)], ids=["three pairs", "one pair"])
+def test_a_body_that_lies_flat_keeps_every_word_that_an_error_of_the_roll_cannot_change(pairs, error):
+    for tilt in (-12, -7, -5, 0, 5, 7, 12):
+        # Pairs that agree on a roll this small are taken at their word, so a word is lost only where the axes differ.
+        doubt = 0 if pairs is PAIRS and abs(tilt) <= 7.5 else error
+        for (x, y, _), side in zip(AROUND, body(AROUND, tilt=tilt, pairs=pairs)):
+            beside = np.degrees(np.arctan2(abs(x), abs(y)))  # how far off the line through the spine to the front
+            assert side in {scanner_word(x), "midline", None}, (tilt, x, y)
+            if beside > abs(tilt) + doubt + 0.1:
+                assert side == scanner_word(x), (tilt, x, y)
+
+
+@pytest.mark.parametrize(("pairs", "tilt"), [(PAIRS, 0), (PAIRS, 5), (PAIRS, -5), (PAIRS, 10), (PAIRS, -10), (KIDNEY, 15), (KIDNEY, -15)])
+def test_no_roll_gives_the_other_side_but_for_the_known_limit(pairs, tilt):
+    """Every 5 degrees, also where the organs' own error and the roll add up, against the known side.
+
+    The known limit: several pairs agree on a roll of at most 7.5 degrees, all are off the same way, and the lesion
+    is nearer the midline than that error reaches. Giving no side there would cost bodies that lie flat a tenth of
+    their words.
+    """
+    limit = set()
+    for roll in range(-180, 181, 5):
+        for (x, y, _), side in zip(AROUND, body(AROUND, rotation((0, 0, 1), roll), pairs=pairs, tilt=tilt)):
+            if side == ("left" if x > 0 else "right"):
+                assert pairs is PAIRS and abs(roll + tilt) <= 7.5, (roll, x, y)
+                assert abs(x) < abs(y) * np.tan(np.radians(abs(tilt))), (roll, x, y)
+                limit.add(roll)
+            # A lesion well to one side has its side, so unknown is no way out.
+            if abs(x) >= 60 and abs(y) <= (100 if abs(tilt) <= 10 else 60):
+                assert side == scanner_word(x), (roll, x, y)
+    # The rolls it happens at, so that the limit can neither grow nor go unnoticed.
+    known = {(4, 5): {-10, -5}, (4, -5): {5, 10}, (4, 10): {-15, -10, -5}, (4, -10): {5, 10, 15}}
+    assert limit == known.get((len(pairs), tilt), set())
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_a_roll_that_the_organs_hide_gives_no_side_near_the_midline(sign):
+    """The organs' error takes part of the roll away, so their axis and the scanner's agree on the wrong side."""
+    ahead = (("colon", (0, 70, -40)),)
+    assert body([(12 * sign, 100, -10)], rotation((0, 0, 1), 30 * sign), tilt=-15 * sign, pairs=KIDNEY, front=ahead) == [None]
+    assert body([(12 * sign, 160, -10)], rotation((0, 0, 1), 15 * sign), tilt=-5 * sign) == ["midline"]
+
+
+@pytest.mark.parametrize("roll", [0, 90, 150, 180, -170])
+def test_names_a_model_swapped_do_not_give_the_wrong_side(roll):
+    """TotalSegmentator took left for right in public scans turned by 180 degrees. Then the organs lie behind the spine."""
+    assert set(body(AROUND, rotation((0, 0, 1), roll), swapped=True)) == {None}
+
+
+@pytest.mark.parametrize("axis", [(0, 1, 0), (1, 0, 0)])
+def test_a_body_recorded_head_for_feet_has_no_side(axis):
+    assert set(body(AROUND, rotation(axis, 180))) == {None}
+
+
+def test_the_midline_follows_a_curved_spine_in_a_rolled_body():
+    def curve(z):
+        return 30 * np.sin(z / 60)
+
+    points = [(curve(-20) + x, 40, -20) for x in (-30, 0, 30)]
+    for roll in (0, 40, 130, -90):
+        assert body(points, rotation((0, 0, 1), roll), spine=curve) == ["left", "midline", "right"]
+
+
+def test_the_side_is_unknown_when_nothing_tells_the_roll():
+    """The scanner's own axis is never taken instead, because the lesion would be on the wrong side in a rolled body."""
+    point = [(40, 40, -75)]
+    assert body(point) == body(point, pairs={"kidney": PAIRS["kidney"]}) == ["right"]
+    assert body(point, pairs={}) == body(point, front=()) == [None]
+
+
+def test_an_organ_that_is_missing_or_cut_off_does_not_tell_the_roll():
+    made = torso([Lesion("liver_segment_4", 12.0, (25, 0, -50))], half=ROLLED, roll=50)
+    spine = {name: mask for name, mask in made.organs.items() if name.startswith("vertebrae") or name in {"liver", "small_bowel"}}
+    left, right = made.organs["kidney_left"], made.organs["kidney_right"]
+    assert place(made, organs=spine | {"kidney_left": left, "kidney_right": right}).candidates[0].side == "right"
+    assert place(made, organs=spine | {"kidney_left": left}).candidates[0].side is None
+    # A speck where a model saw a kidney that is not there, and a kidney of which the scan holds one end.
+    speck, end = np.zeros_like(right), right.copy()
+    speck[10:13, 10:13, 10:13] = True
+    end[:, :, int(np.median(np.argwhere(right)[:, 2])) - 4 :] = False
+    for part in (speck, end):
+        assert place(made, organs=spine | {"kidney_left": left, "kidney_right": part}).candidates[0].side is None
+
+
+def test_pairs_that_contradict_each_other_give_no_side():
+    scene = Scene([], np.eye(4), (1, 1, 1))
+    scene.vertebra("L1", (0, 0, 0), -13, 13)
+    scene.organ("colon", (0, 70, 0), 1000)
+    scene.candidates = [Candidate([], None, centroid_ras=np.array([60.0, 10.0, 0.0]))]
+    for name, x, y in (("kidney", 60, 0), ("hip", 0, 70)):
+        scene.organ(f"{name}_left", (-x, -y, 0), 1000)
+        scene.organ(f"{name}_right", (x, y, 0), 1000)
+    scene.settle_sides()
+    assert scene.candidates[0].side is None
+    # A third settles which of them is right.
+    scene.organ("rib_left_12", (-80, -5, 0), 1000)
+    scene.organ("rib_right_12", (80, 5, 0), 1000)
+    scene.settle_sides()
+    assert scene.candidates[0].side == "right"
+
+
+def test_a_twisted_body_is_read_at_the_lesions_own_level():
+    """On the side, the hips can be rolled further than the chest."""
+    scene = Scene([], np.eye(4), (1, 1, 1))
+    scene.organ("heart", rotation((0, 0, 1), 20) @ (0, 70, 150), 1000)
+    scene.organ("colon", rotation((0, 0, 1), 80) @ (0, 70, -50), 1000)
+    for level, z, roll, ribs in (("T8", 200, 20, (6, 7, 8)), ("L5", -100, 80, (10, 11, 12))):
+        scene.vertebra(level, (0, 0, z), z - 13, z + 13)
+        for rib in ribs:
+            across = rotation((0, 0, 1), roll) @ (80, 0, 0)
+            scene.organ(f"rib_left_{rib}", -across + (0, 0, z + rib), 1000)
+            scene.organ(f"rib_right_{rib}", across + (0, 0, z + rib), 1000)
+        scene.candidates += [Candidate([], None, centroid_ras=rotation((0, 0, 1), roll) @ (x, 60, 0) + (0, 0, z)) for x in (-45, 45)]
+    scene.settle_sides()
+    assert [candidate.side for candidate in scene.candidates] == ["left", "right"] * 2
 
 
 # ---------------------------------------------------------------- merging
