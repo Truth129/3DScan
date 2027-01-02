@@ -248,7 +248,7 @@ def spacing_given(tmp_path, monkeypatch, model_id):
 
     def run(model, folder, image, spacing, *_):
         seen.append(spacing)
-        return np.zeros(image.shape[1:], np.uint8), "test", None
+        return np.zeros(image.shape[1:], np.uint8), "test", np.zeros(image.shape[1:], np.float32)
 
     monkeypatch.setattr(nnunet_worker, "run", run)
     arguments = f"-i {tmp_path}/image.nii.gz -o {tmp_path} --task {model_id} --model-folder model --skull-strip-folder hdbet --device cpu"

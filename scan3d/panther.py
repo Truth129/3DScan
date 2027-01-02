@@ -1,8 +1,11 @@
-"""What PANTHER's own shape filter says of a mask, recorded with the run and never acted on.
+"""PANTHER's own score for each candidate, and what its shape filter says of a mask. Nothing acts on either.
 
-Upstream describes a mask by five numbers and measures how far they lie from those of its masks on
-healthy scans. When they lie close it deletes the whole mask, which would also delete a small tumour:
-one round 11 mm lesion lies well inside its limit. Here every candidate stays.
+The score is the mean lesion softmax over a connected piece. Upstream can delete the pieces that score
+0.65 or less, and leaves that off. Here every piece stays, whatever it scored.
+
+For the shape filter, upstream describes a mask by five numbers and measures how far they lie from those
+of its masks on healthy scans. When they lie close it deletes the whole mask, which would also delete a
+small tumour: one round 11 mm lesion lies well inside its limit. Here every candidate stays.
 
 Adapted from docker/predict.py and docker/maha_gate.json of PANTHER, Apache License 2.0
 (github.com/Jehb4ik/PANTHER-FLARE2026, commit 9c9d295).
@@ -13,6 +16,11 @@ from __future__ import annotations
 import numpy as np
 from scipy import ndimage as ndi
 
+from .candidate_scores import fingerprint
+from .lesion_candidates import split
+
+# Upstream's CC_CONF_TAU, recorded beside the scores.
+SCORE_LIMIT = 0.65
 # Upstream's MAHA_GATE_TAU, on the squared distance.
 LIMIT = 7.0
 # A piece counts towards the number of pieces from this many voxels.
@@ -27,6 +35,20 @@ _INVERSE_COVARIANCE = (
     (67.79124061635457, 15.011005984707985, -68.36148581496106, 142.4799984629748, 45.27458980405993),
     (27.69567335227433, 16.213880446895303, -10.829403599890602, 45.27458980405991, 118.32803584774976),
 )
+
+
+def candidate_scores(mask, probability):
+    """Each piece's mean lesion softmax under its fingerprint, both volumes on the scan's own grid.
+
+    `split` is also what later reads a saved mask, so the pieces scored are the pieces shown. Those too
+    small for it are only counted.
+    """
+    marks, small = split("", mask)
+    pieces = []
+    for mark in marks:
+        values = probability[tuple(slice(low, high) for low, high in zip(mark.low, mark.high))][mark.mask]
+        pieces.append({"fingerprint": fingerprint(mark), "voxels": len(values), "score": float(values.mean(dtype=np.float64))})
+    return {"upstream_limit": SCORE_LIMIT, "small": small, "pieces": pieces}
 
 
 def healthy_distance(mask, spacing):

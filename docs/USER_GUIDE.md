@@ -295,6 +295,15 @@ scans in its authors' own test, and no external validation was found.
 
 - Everything the model marks is kept. PANTHER's own shape filter, which can delete the whole mask, is
   not applied; what it would have said is recorded with the run.
+- Each candidate has a **model score**: how strongly PANTHER marked it, as the mean over its voxels. It
+  puts the candidates in order. It is not the chance that one is a lesion, and a high one can be wrong.
+  It is never below 0.5, because the model marks only voxels above that. Nothing is deleted or hidden
+  for a low score.
+- A candidate you change has no score any more, and the others keep theirs. A PANTHER result from before
+  scores were kept has none until you run PANTHER again, which replaces the segment with a new one. The
+  earlier revision keeps your edits.
+- For now the scores are read through the [API](API.md#scored-candidates). The viewer does not show them
+  yet.
 - Each candidate is a separate piece of the segment. In the **Refine** tab, **Remove component at
   seed** drops one, and **Keep component at seed** keeps only one, each as a new revision. The last
   piece can only be erased in **Direct edit**.

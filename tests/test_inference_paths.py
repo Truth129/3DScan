@@ -16,6 +16,8 @@ import sys
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+import nibabel as nib
+import numpy as np
 import pytest
 
 from fake_interactive_engine import OUT_OF_MEMORY
@@ -26,6 +28,7 @@ from scan3d.config import ROOT, Settings
 from scan3d.demo import create_demo
 from scan3d.inference_paths import binding, gpu_cards, identity, public_error, require, rows
 from scan3d.interactive_worker import InteractiveWorker
+from scan3d.saved_runs import _seal
 from scan3d.store import Store, public_job, public_revision
 from scan3d.review import public_review
 from scripts.check_gpu import jobs_waiting
@@ -926,20 +929,114 @@ def test_a_rocm_build_records_its_hip_version_and_no_cuda_version(segmenting, mo
         assert segmenting.revision(job)["operation"]["runtime"] == {"inference_path": name, "reused": False, **measured}
 
 
-@pytest.mark.parametrize("damage", ["lose-a-mask", "change-the-digest"])
+def seal_again(record):
+    """A changed record under a right seal, so that the seal is not what stops it."""
+    record = {key: value for key, value in record.items() if key != "sha256"}
+    return json.dumps({**record, "sha256": _seal(record)})
+
+
+@pytest.mark.parametrize("damage", ["lose-a-mask", "move-a-mask", "change-the-digest", "name-another-structure"])
 def test_a_saved_result_that_fails_its_checks_is_run_again_and_not_called_reused(segmenting, damage):
     first = segmenting.revision(segmenting.run("nvidia"))
     (saved,) = segmenting.service.store.case_dir(segmenting.case["id"]).rglob("complete.json")
     record = json.loads(saved.read_text())
+    mask = Path(record["structures"][0]["mask_file"])
     if damage == "lose-a-mask":
-        Path(record["structures"][0]["mask_file"]).unlink()
+        mask.unlink()
+    elif damage == "move-a-mask":
+        image = nib.load(mask)
+        nib.save(nib.Nifti1Image(np.roll(np.asarray(image.dataobj), 10, axis=0), image.affine, image.header), mask)
+    elif damage == "change-the-digest":
+        saved.write_text(seal_again({**record, "model_fingerprint": {**record["model_fingerprint"], "digest": "another"}}))
     else:
-        saved.write_text(json.dumps({**record, "model_fingerprint": {**record["model_fingerprint"], "digest": "another"}}))
+        record["structures"][0].update(id="total:spleen", name="Spleen (TotalSegmentator)")
+        saved.write_text(json.dumps(record))
     job = segmenting.run("nvidia")
     assert job["status"] == "completed", job
     again = segmenting.revision(job)
     assert len(segmenting.runs()) == 2 and again["operation"]["runtime"]["reused"] is False
     assert again["inference_manifest"]["run_id"] != first["inference_manifest"]["run_id"]
+    assert [entry["id"] for entry in again["structures"] if entry["task"] == "total"] == ["total:liver"]
+
+
+def test_a_run_stored_before_its_files_were_hashed_is_still_reused(segmenting):
+    first = segmenting.revision(segmenting.run("nvidia"))
+    (saved,) = segmenting.service.store.case_dir(segmenting.case["id"]).rglob("complete.json")
+    record = json.loads(saved.read_text())
+    assert set(record) == {"structures", "model_fingerprint", "manifest", "files", "sha256"}
+    saved.write_text(json.dumps({key: record[key] for key in ("structures", "model_fingerprint", "manifest")}))
+    again = segmenting.revision(segmenting.run("nvidia"))
+    assert len(segmenting.runs()) == 1 and again["operation"]["runtime"]["reused"] is True
+    assert again["inference_manifest"] == first["inference_manifest"]
+    Path(record["structures"][0]["mask_file"]).unlink()
+    assert segmenting.run("nvidia")["status"] == "completed" and len(segmenting.runs()) == 2
+
+
+def save_as(saved, record, stored):
+    """Write a changed record and its manifest's two files, whole again and as the version named by `stored` kept them."""
+    for path in (saved.parent / "inference.json", *saved.parent.glob("run-*/inference.json")):
+        path.write_text(json.dumps(record["manifest"]))
+    unsealed = json.dumps({key: record[key] for key in ("structures", "model_fingerprint", "manifest")})
+    saved.write_text(seal_again(record) if stored == "sealed" else unsealed)
+
+
+@pytest.mark.parametrize("field", ["id", "name", "task", "group", "color", "mask_file", "input_sha256", "run_id"])
+@pytest.mark.parametrize("stored", ["before-hashes", "sealed"])
+def test_a_saved_run_that_lacks_a_field_is_run_again_and_does_not_fail_the_job(segmenting, field, stored):
+    segmenting.run("nvidia")
+    (saved,) = segmenting.service.store.case_dir(segmenting.case["id"]).rglob("complete.json")
+    record = json.loads(saved.read_text())
+    del (record["structures"][0] if field in record["structures"][0] else record["manifest"])[field]
+    save_as(saved, record, stored)
+    job = segmenting.run("nvidia")
+    assert job["status"] == "completed", job
+    assert len(segmenting.runs()) == 2 and segmenting.revision(job)["operation"]["runtime"]["reused"] is False
+
+
+@pytest.mark.parametrize("stored", ["before-hashes", "sealed"])
+def test_a_saved_run_of_another_scan_is_never_reused(segmenting, stored):
+    """Everything but the scan agrees: the record is whole, and its masks lie in this case's own folder."""
+    segmenting.run("nvidia")
+    (saved,) = segmenting.service.store.case_dir(segmenting.case["id"]).rglob("complete.json")
+    record = json.loads(saved.read_text())
+    save_as(saved, record, stored)
+    assert segmenting.revision(segmenting.run("nvidia"))["operation"]["runtime"]["reused"] is True
+    record["manifest"]["input_sha256"] = "0" * 64
+    save_as(saved, record, stored)
+    again = segmenting.revision(segmenting.run("nvidia"))
+    assert len(segmenting.runs()) == 2 and again["operation"]["runtime"]["reused"] is False
+
+
+@pytest.mark.parametrize("stored", ["before-hashes", "sealed"])
+def test_a_saved_run_whose_masks_lie_in_another_case_is_never_reused(segmenting, stored):
+    """The same scan in two cases, so that only the folder tells their runs apart."""
+    service, first = segmenting.service, segmenting.case["id"]
+    store = service.store
+    segmenting.run("nvidia")
+    (theirs,) = store.case_dir(first).rglob("complete.json")
+    revision = store.revision(first, store.get("cases", first)["active_revision_id"])
+    other = service.new_case("The same scan")["id"]
+    scan = store.case_dir(other) / "fixture" / "reference.nii.gz"
+    scan.parent.mkdir(parents=True)
+    shutil.copyfile(revision["ct_file"], scan)
+    store.commit_revision(service.build_ct_revision(other, scan, revision.get("acquisition")))
+
+    def reused():
+        active = store.get("cases", other)["active_revision_id"]
+        job = segmenting.finish(service.segment_case(other, active, "total", inference_path="nvidia"))
+        assert job["status"] == "completed", job
+        made = store.revision(other, job["revision_id"])
+        assert all(Path(entry["mask_file"]).is_relative_to(store.case_dir(other).resolve()) for entry in made["structures"])
+        return made["operation"]["runtime"]["reused"]
+
+    assert [reused(), reused()] == [False, True]
+    (ours,) = store.case_dir(other).rglob("complete.json")
+    assert ours.parent.name == theirs.parent.name and len(segmenting.runs()) == 2
+    # Their record and the manifest beside it, both whole, over ours.
+    save_as(theirs, json.loads(theirs.read_text()), stored)
+    for name in ("complete.json", "inference.json"):
+        shutil.copyfile(theirs.parent / name, ours.parent / name)
+    assert reused() is False and len(segmenting.runs()) == 3
 
 
 def test_a_replaced_card_never_reuses_the_old_cards_result(segmenting, monkeypatch):

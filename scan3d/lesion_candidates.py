@@ -58,6 +58,7 @@ class Candidate:
     point_ras: np.ndarray | None = None  # the lesion's own voxel nearest its centroid
     bounds_ras: np.ndarray | None = None
     slice: int = 0  # the acquired slice of the longest diameter
+    point_slice: int = 0  # the acquired slice point_ras lies on
     slices: tuple = ()
     several: bool = False
     cut_off: bool = False
@@ -232,6 +233,32 @@ def size(mark, affine):
     return across, int(np.count_nonzero(mark.mask)) * abs(float(np.linalg.det(basis))) / 1000
 
 
+def locate(mark, affine):
+    """One mark's size and place, under Candidate's names."""
+    affine = np.asarray(affine, float)
+    basis, axis = affine[:3, :3], slice_axis(affine)
+    ijk = np.argwhere(mark.mask) + mark.low
+    ras = world(affine, ijk)
+    across, volume = size(mark, affine)
+    widest = max(across, key=lambda k: across[k][0])
+    half = np.abs(basis).sum(axis=1) / 2
+    centroid = ras.mean(axis=0)
+    nearest = np.argmin(((ras - centroid) ** 2).sum(axis=1))
+    return {
+        "volume_ml": volume,
+        "voxels": len(ijk),
+        "slice_mm": across[widest][0],
+        "longest_mm": max(_diameter(mark.mask, basis)[0], across[widest][0]),
+        "error_mm": across[widest][1] / 2,
+        "centroid_ras": centroid,
+        "point_ras": ras[nearest],
+        "point_slice": int(ijk[nearest, axis]),
+        "bounds_ras": np.stack((ras.min(axis=0) - half, ras.max(axis=0) + half)),
+        "slice": widest,
+        "slices": (int(ijk[:, axis].min()), int(ijk[:, axis].max())),
+    }
+
+
 class Scene:
     """The candidates of one scan, placed one anatomical mask at a time, so no two are ever in memory."""
 
@@ -244,30 +271,15 @@ class Scene:
             self.candidates.append(self._measure(marks, values))
 
     def _measure(self, marks, values):
-        affine, basis = self.affine, self.affine[:3, :3]
         # The mark shown and measured is one source's own, the middle one by volume, so a measured size
         # is one a model drew, never a union's.
         shown = sorted(marks, key=lambda mark: np.count_nonzero(mark.mask))[len(marks) // 2]
         ijk = np.argwhere(shown.mask) + shown.low
-        ras, axis = world(affine, ijk), slice_axis(affine)
-        across, volume = size(shown, affine)
-        widest = max(across, key=lambda k: across[k][0])
-        half = np.abs(basis).sum(axis=1) / 2
-        centroid = ras.mean(axis=0)
         candidate = Candidate(
             marks=marks,
             shown=shown,
-            volume_ml=volume,
-            voxels=len(ijk),
-            slice_mm=across[widest][0],
-            longest_mm=max(_diameter(shown.mask, basis)[0], across[widest][0]),
-            error_mm=across[widest][1] / 2,
-            centroid_ras=centroid,
-            point_ras=ras[np.argmin(((ras - centroid) ** 2).sum(axis=1))],
-            bounds_ras=np.stack((ras.min(axis=0) - half, ras.max(axis=0) + half)),
-            slice=widest,
-            slices=(int(ijk[:, axis].min()), int(ijk[:, axis].max())),
-            several=_several(shown.mask, basis),
+            **locate(shown, self.affine),
+            several=_several(shown.mask, self.affine[:3, :3]),
             cut_off=bool((ijk == 0).any() or (ijk == np.array(self.shape) - 1).any()),
         )
         box, mask, shell, ring = self._surround(shown)

@@ -1178,8 +1178,13 @@ def public_case(record, settings=None):
     return result
 
 
+# Local paths, and the scores by fingerprint, which the candidates' own route gives piece by piece.
+PRIVATE_STRUCTURE_KEYS = ("mask_file", "probability_file", "candidate_scores")
+
+
 def public_revision(record):
     from .image_assets import reference_image, public_image_asset, bind_structures
+    from .nnunet_models import scorer
 
     asset = reference_image(record) if all(key in record for key in ("case_id", "ct_file", "geometry")) else None
     result = {k: v for k, v in record.items() if k not in ("ct_file", "directory", "inference_manifest", "image_asset", "run_warnings")}
@@ -1188,7 +1193,9 @@ def public_revision(record):
         result["image_asset"] = public_image_asset(asset)
     result.setdefault("kind", "segmentation" if record["structures"] else "ct")
     result["structures"] = [
-        {k: v for k, v in s.items() if k not in ("mask_file", "probability_file")} | ({"growable": True} if s.get("probability_file") else {})
+        {k: v for k, v in s.items() if k not in PRIVATE_STRUCTURE_KEYS}
+        | ({"growable": True} if s.get("probability_file") else {})
+        | ({"scored_by": model} if (model := scorer(s.get("task"))) else {})
         for s in (bind_structures(record["structures"], asset["id"]) if asset is not None else record["structures"])
     ]
     manifest = record.get("inference_manifest")

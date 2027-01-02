@@ -18,11 +18,11 @@ from . import __version__, identity, inference_paths
 from .accounts import Accounts
 from .activity import Activity
 from .config import Settings
-from .fileio import atomic_json, atomic_text, code_fingerprint, extract_zip
+from .fileio import atomic_json, code_fingerprint, extract_zip
 from .errors import Conflict
 from .janitor import Janitor, empty_rebuildable, generation_locks, maintenance_lock, remove_tree
 from .orthanc_models import series_source
-from .store import DIRECT_KINDS, EXPORT_KINDS, LANES, OUTBOUND_KINDS, Store, identifier, job_lane, now
+from .store import DIRECT_KINDS, EXPORT_KINDS, LANES, OUTBOUND_KINDS, PRIVATE_STRUCTURE_KEYS, Store, identifier, job_lane, now
 
 log = logging.getLogger(__name__)
 
@@ -885,7 +885,7 @@ class Service:
         With `allow_empty`, a run that marked nothing is kept and reused as an answer. Without it, one
         is run again, and refused as before. `before_run` is called only when a model has to run.
         """
-        from . import segmentation
+        from . import candidate_scores, saved_runs, segmentation
 
         case_dir = self.store.case_dir(job["case_id"])
         self.stage(job, "Checking selected task, settings and reusable model outputs")
@@ -903,18 +903,21 @@ class Service:
             "device": fingerprint["device_request"],
             "wrapper_sha256": fingerprint["wrapper_sha256"],
             "pipeline_version": __version__,
+            # Only for a model that scores its pieces. Every other key stays what it was, so its saved runs are still found.
+            **candidate_scores.identity(options["tasks"]),
         }
         key = hashlib.sha256(json.dumps(cache_parameters, sort_keys=True).encode()).hexdigest()
         inference = case_dir / "inference" / key
-        cached = inference / "complete.json"
+        cached = inference / saved_runs.NAME
         run_manifest = {}
         if cached.exists():
             try:
-                cache_record = json.loads(cached.read_text())
+                cache_record = saved_runs.read(inference)
                 structures = cache_record["structures"]
                 if (
                     (not structures and not allow_empty)
-                    or not all(Path(s["mask_file"]).is_file() and Path(s.get("probability_file", s["mask_file"])).is_file() for s in structures)
+                    or not saved_runs.belongs(cache_record, inference, cache_parameters["input_sha256"])
+                    or not all(saved_runs.unchanged(cache_record, structure) for structure in structures)
                     or not fingerprint["weights_complete"]
                     or cache_record["model_fingerprint"]["digest"] != fingerprint["digest"]
                 ):
@@ -923,6 +926,8 @@ class Service:
                     run_manifest = cache_record["manifest"]
             except (ValueError, KeyError, TypeError):
                 cached.unlink()
+            if not cached.exists():
+                log.warning("Job %s: a saved run is from another model version or is not what it saved, so the model runs again", job["id"])
         reused = cached.exists()
         if not reused:
             inference.mkdir(parents=True, exist_ok=True)
@@ -935,7 +940,8 @@ class Service:
             )
             self.check_cancel(job)
             run_manifest = json.loads((inference / "inference.json").read_text())
-            atomic_text(cached, json.dumps({"structures": structures, "model_fingerprint": run_manifest["model_fingerprint"], "manifest": run_manifest}))
+            candidate_scores.attach(structures, inference, run_manifest)
+            saved_runs.write(inference, structures, run_manifest)
         return structures, run_manifest, reused
 
     def _segment(self, job):
@@ -1101,7 +1107,7 @@ class Service:
                     measurement_timings[entry["id"]] = elapsed
                     if job:
                         self.stage(job, f"Checked {completed_count}/{len(structures)} structures ({entry['name']}); preparing display surfaces")
-                        measurements = [{k: v for k, v in s.items() if k not in ("mask_file", "probability_file")} for s in reviewed_structures if s]
+                        measurements = [{k: v for k, v in s.items() if k not in PRIVATE_STRUCTURE_KEYS} for s in reviewed_structures if s]
                         self.store.update_job(
                             job["id"], measurements=measurements, progress={"phase": "measurements", "completed": completed_count, "total": len(structures)}
                         )
@@ -1316,7 +1322,7 @@ class Service:
         )
 
     def _include_all(self, job):
-        from . import imaging, segmentation, surfaces
+        from . import imaging, saved_runs, segmentation, surfaces
 
         parent = self.store.revision(job["case_id"], job["payload"]["revision_id"])
         if self.store.get("cases", job["case_id"])["active_revision_id"] != parent["id"]:
@@ -1339,6 +1345,10 @@ class Service:
         if not tasks or len({t["task"] for t in tasks}) != len(tasks):
             raise ValueError("The saved inference task manifest is incomplete")
         outputs = []
+        # Only a sealed record of this very run vouches for its scores and hashes. Without one the masks
+        # are restored as they are, without scores.
+        record = saved_runs.sealed_of_run(run.parent, run_id)
+        kept = {saved["id"]: saved.get("candidate_scores") for saved in record["structures"]} if record else {}
         # A run saved before anatomical groups keeps its own names and groups.
         legacy = manifest.get("structure_names") != "anatomical_groups"
         from .segmentation_options import task_ids
@@ -1367,6 +1377,8 @@ class Service:
                         mask_file=str(path),
                     )
                 )
+                if scores := kept.get(outputs[-1]["id"]):
+                    outputs[-1]["candidate_scores"] = scores
         # Keep every current mask, including Slicer edits and refinement results.
         # Only presentation metadata is refreshed for the expanded anatomy groups.
         appearances = {s["id"]: s for s in outputs}
@@ -1382,6 +1394,9 @@ class Service:
         added, empty = [], []
         for index, entry in enumerate(missing, 1):
             self.stage(job, f"Checking saved label {index}/{len(missing)}: {entry['name']}")
+            # A label the run left empty has no saved hash, and has to be empty still.
+            if record and entry["id"] not in manifest.get("empty_labels", []) and not saved_runs.unchanged(record, entry):
+                raise ValueError(f"Saved output {entry['id']} was changed after its run; no inference was rerun")
 
             def prepare(decoded):
                 if decoded[0].any():
@@ -1393,6 +1408,8 @@ class Service:
             if not analysis["voxel_count"]:
                 empty.append(entry["id"])
                 continue
+            if record and entry["id"] in manifest.get("empty_labels", []):
+                raise ValueError(f"Saved output {entry['id']} was changed after its run; no inference was rerun")
             entry.update(analysis)
             structures.append(entry)
             added.append(entry["id"])

@@ -16,6 +16,12 @@ def add_routes(app, service):
 
         return lesion_search.sources(service, case_id, revision_id)
 
+    @app.get("/api/cases/{case_id}/revisions/{revision_id}/lesion-candidates")
+    def lesion_candidates(case_id: str, revision_id: str, structure_id: str):
+        from . import candidate_scores
+
+        return candidate_scores.listed(service, case_id, revision_id, structure_id)
+
     @app.post(_ROUTE)
     def start_lesion_search(case_id: str, body: LesionSearch):
         from . import lesion_search

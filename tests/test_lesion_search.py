@@ -14,12 +14,14 @@ from fastapi.testclient import TestClient
 import nibabel as nib
 import numpy as np
 import pytest
+from scipy import ndimage as ndi
 
 from inference_path_stub import GPU_NAME, activate, stand_in
 from lesion_phantom import GRIDS, Lesion, torso
-from scan3d import imaging, interactive_worker, lesion_search, nnunet_models, segmentation, voxtell
+from scan3d import candidate_scores, imaging, interactive_worker, lesion_search, nnunet_models, panther, segmentation, voxtell
 from scan3d.api import create_app
 from scan3d.config import Settings
+from scan3d.fileio import hash_file
 from scan3d.identifiers import identifier
 from scan3d.store import job_lane, public_job
 from test_access import BASE, account
@@ -28,6 +30,7 @@ from test_interactive_review import FakeRuntime
 SPACING = (3.0, 3.0, 4.0)
 THREE = (("liver_segment_6", 18.0), ("liver_segment_8", 28.0), ("kidney_left", 20.0))
 SECRET = "Mrs Placeholder"
+PLACES = (("liver segment 6", 18.0), ("liver segment 8", 28.0), ("left kidney", 20.0))
 INSTALLED = {"liver_lesions", "kidney_cysts", "total", "liver_segments"}  # lung_nodules is not
 
 
@@ -87,12 +90,15 @@ class Models:
         }
         masks = self.masks.get(task) or organs.get(task) or {}
         reference, structures = nib.load(ct), []
+        run = Path(output) / f"run-{len(self.ran)}"
+        run.mkdir()
         for name, mask in masks.items():
-            path = Path(output) / f"{task}-{name}.nii.gz"
+            path = run / f"{task}-{name}.nii.gz"
             imaging._save_mask(mask, reference, path)
             structures.append(dict(id=f"{task}:{name}", name=name, task=task, group="Test", color="#c08090", mask_file=str(path)))
         assert structures or allow_empty
         manifest = {"engine": "TotalSegmentator", "engine_version": "test", "model_fingerprint": self.fingerprint(None), "runtime": {"selected_device": "cpu"}}
+        manifest |= {"run_id": run.name, "input_sha256": hash_file(Path(ct))}
         (Path(output) / "inference.json").write_text(json.dumps(manifest))
         return structures
 
@@ -468,6 +474,223 @@ def test_a_lesion_saved_from_a_search_is_not_a_second_opinion_in_the_next(case):
     # Alone, it is what there is to search.
     alone = search(case, "18 mm lesion in segment VI", sources=[saved["id"]])
     assert [member["source"] for member in alone["result"]["candidates"][0]["sources"]] == [saved["id"]]
+
+
+def panther_case(tmp_path, monkeypatch, marked, scores, extra=()):
+    """A revision holding PANTHER's segment, whose run scored the lesions as `scores` says by number, or kept none."""
+    made = torso([Lesion(*item) for item in THREE], spacing=SPACING)
+    mask = marked(made)
+    case = rig(tmp_path, monkeypatch, made, extra=[*extra, (PANTHER.id, "lesion_candidates", "Renamed by the reader: lesions", mask)])
+    if scores is not None:
+        chance = np.select([made.truth == number for number in scores], list(scores.values()), 0.0)
+        kept = candidate_scores.saved(PANTHER, "run-1", panther.candidate_scores(mask, chance))
+
+        def keep(record):
+            next(entry for entry in record["structures"] if entry["id"] == PANTHER_SEGMENT)["candidate_scores"] = kept
+
+        change_revision(case, keep)
+    return case
+
+
+PANTHER = nnunet_models.MODELS["panther_lesion_candidates"]
+PANTHER_SEGMENT = f"{PANTHER.id}:lesion_candidates"
+SCORES = {1: 0.91, 2: 0.58, 3: 0.734567891234}
+
+
+def change_revision(case, change):
+    record = case.service.store.revision(case.case_id, case.revision_id)
+    change(record)
+    with case.service.store.connection() as connection:
+        connection.execute("UPDATE revisions SET data=? WHERE id=?", (json.dumps(record), case.revision_id))
+
+
+def panther_members(found):
+    """PANTHER's own entry in each row, by the row's place, and that no row or other source has a score."""
+    members = {}
+    for row in found["result"]["candidates"]:
+        assert not {"score", "score_missing", "scored_by"} & set(row)
+        for member in row["sources"]:
+            if member["source"] == f"saved:{PANTHER_SEGMENT}":
+                members[row["place"]] = (member["score"], member["score_missing"])
+            else:
+                assert "score" not in member and "score_missing" not in member
+    return members
+
+
+def test_a_search_gives_panthers_score_with_its_own_mark_and_not_with_the_row(tmp_path, monkeypatch):
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth > 0, SCORES)
+    offered = case.client.get(f"{case.base}/revisions/{case.revision_id}/lesion-sources").json()["sources"]
+    assert {entry["id"]: entry["scored_by"] for entry in offered if "scored_by" in entry} == {f"saved:{PANTHER_SEGMENT}": "PANTHER"}
+    # VoxTell's marks are a voxel wider, so they are the ones shown.
+    case.models.masks = {"voxtell": ndi.binary_dilation(truth(case))}
+    found = search(case, "20 mm lesion in the left kidney", sources=["voxtell", f"saved:{PANTHER_SEGMENT}"])
+    assert [entry["scored_by"] for entry in found["sources"] if "scored_by" in entry] == ["PANTHER"]
+    for row in found["result"]["candidates"]:
+        assert [(member["source"], member["shown"]) for member in row["sources"]] == [("voxtell", True), (f"saved:{PANTHER_SEGMENT}", False)]
+    members = panther_members(found)
+    assert members == {place: (pytest.approx(SCORES[number], abs=1e-12), None) for number, (place, _) in enumerate(PLACES, 1)}
+    # The list read without a search gives the same numbers for the same pieces.
+    listed = case.client.get(f"{case.base}/revisions/{case.revision_id}/lesion-candidates", params={"structure_id": PANTHER_SEGMENT}).json()
+    assert sorted(row["score"] for row in listed["candidates"]) == sorted(score for score, _ in members.values())
+    downloaded = case.client.get(f"{case.base}/lesion-searches.json").json()["searches"][0]
+    assert panther_members({"result": downloaded}) == members
+
+
+def test_the_list_without_a_search_measures_as_a_search_does(tmp_path, monkeypatch):
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth > 0, SCORES)
+    found = search(case, "20 mm lesion in the left kidney", sources=[f"saved:{PANTHER_SEGMENT}"])
+    listed = case.client.get(f"{case.base}/revisions/{case.revision_id}/lesion-candidates", params={"structure_id": PANTHER_SEGMENT}).json()
+    same = ("slice_mm", "longest_mm", "volume_ml", "voxel_count", "slice", "slices", "centroid_ras", "point_ras", "bounds_ras")
+    rows = {tuple(row["point_ras"]): {key: row[key] for key in same} for row in found["result"]["candidates"]}
+    assert len(rows) == 3 and {tuple(row["point_ras"]): {key: row[key] for key in same} for row in listed["candidates"]} == rows
+    assert listed["slice_count"] == found["result"]["slice_count"]
+
+
+def test_an_edited_piece_has_no_score_in_a_search_and_its_neighbours_keep_theirs(tmp_path, monkeypatch):
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth > 0, SCORES)
+    path = Path(next(e for e in case.service.store.revision(case.case_id, case.revision_id)["structures"] if e["id"] == PANTHER_SEGMENT)["mask_file"])
+    edited = case.made.truth > 0
+    edited[tuple(np.argwhere(case.made.truth == 2)[0])] = False
+    imaging._save_mask(edited, nib.load(path), path)
+    members = panther_members(search(case, "20 mm lesion in the left kidney", sources=[f"saved:{PANTHER_SEGMENT}"]))
+    expected = [SCORES[1], None, SCORES[3]]
+    assert [members[place][0] for place, _ in PLACES] == [score and pytest.approx(score, abs=1e-12) for score in expected]
+    assert [members[place][1] for place, _ in PLACES] == [None, "edited", None]
+
+
+def keep_lesion(case, found, rank=1):
+    """A candidate opened and saved as the reader does it, as the source it is in the next search."""
+    draft = case.client.post(f"{case.searches}/{found['id']}/candidates/{rank}/draft", json={"revision_id": case.revision_id}).json()
+    drain(case.service)
+    draft = case.client.get(f"{case.base}/reviews/{draft['id']}").json()
+    assert case.client.post(f"{case.base}/reviews/{draft['id']}/accept", json={"generation": draft["generation"]}).status_code == 200
+    drain(case.service)
+    case.revision_id = case.client.get(case.base).json()["active_revision_id"]
+    return f"saved:{draft['structure_id']}"
+
+
+def put_first(case, source):
+    """Move one segment to the front of its revision, and so of the saved sources."""
+    change_revision(case, lambda record: record["structures"].sort(key=lambda entry: f"saved:{entry['id']}" != source))
+
+
+def states(found):
+    return {entry["id"]: entry["state"] for entry in found["sources"]}
+
+
+def members(row):
+    return [member["source"] for member in row["sources"]]
+
+
+PANTHER_SOURCE = f"saved:{PANTHER_SEGMENT}"
+LIVE = "totalsegmentator:liver_lesions"
+SAVED_LIVER = ("liver_lesions", "liver_lesions", "Liver lesions")
+LESION_2 = "28 mm lesion in the liver"
+
+
+@pytest.mark.parametrize("first", ["copy", "panther"])
+def test_a_lesion_kept_from_panther_is_not_a_second_opinion_wherever_it_stands(tmp_path, monkeypatch, first):
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth > 0, SCORES)
+    text = "20 mm lesion in the left kidney"
+    copy = keep_lesion(case, search(case, text, sources=[PANTHER_SOURCE]))
+    # And one kept from that copy, with PANTHER not searched, is the same mark still.
+    second = keep_lesion(case, search(case, text, sources=[copy]))
+    put_first(case, copy if first == "copy" else PANTHER_SOURCE)
+    found = search(case, text, sources=[copy, second, PANTHER_SOURCE])
+    assert next(source for source in states(found) if source.startswith("saved:")) == (copy if first == "copy" else PANTHER_SOURCE)
+    for kept in (entry for entry in found["sources"] if entry["id"] in (copy, second)):
+        assert (kept["state"], kept["marks"], "scored_by" in kept) == ("not_run", 0, False) and kept["reason"].startswith("The same marks as ")
+    best = found["result"]["candidates"][0]
+    assert [(member["source"], member["score"]) for member in best["sources"]] == [(PANTHER_SOURCE, pytest.approx(SCORES[3], abs=1e-12))]
+    # Without PANTHER it is a mark like any other, with no score of its own.
+    alone = search(case, text, sources=[copy])
+    assert panther_members(alone) == {} and len(alone["result"]["candidates"]) == 1
+
+
+@pytest.mark.parametrize("pieces", [(2,), (1, 2, 3)], ids=["the-same-file", "one-piece-of-three"])
+def test_panther_and_another_model_that_mark_the_same_voxels_are_two(tmp_path, monkeypatch, pieces):
+    case = panther_case(tmp_path, monkeypatch, lambda made: np.isin(made.truth, pieces), SCORES)
+    case.models.masks = {"liver_lesions": {"liver_lesions": truth(case, 2)}}
+    found = search(case, LESION_2, sources=[LIVE, PANTHER_SOURCE])
+    assert (states(found)[LIVE], states(found)[PANTHER_SOURCE]) == ("searched", "searched")
+    assert members(found["result"]["candidates"][0]) == [LIVE, PANTHER_SOURCE]
+    assert panther_members(found)["liver segment 8"] == (pytest.approx(SCORES[2], abs=1e-12), None)
+
+
+@pytest.mark.parametrize("pieces", [(2,), (1, 2, 3)], ids=["the-same-file", "one-piece-of-three"])
+@pytest.mark.parametrize("first", ["panther", "other"])
+def test_two_models_saved_with_the_same_voxels_are_two_in_either_order(tmp_path, monkeypatch, first, pieces):
+    made = torso([Lesion(*item) for item in THREE], spacing=SPACING)
+    case = panther_case(tmp_path, monkeypatch, lambda made: np.isin(made.truth, pieces), SCORES, extra=[(*SAVED_LIVER, made.truth == 2)])
+    other = "saved:liver_lesions:liver_lesions"
+    order = [PANTHER_SOURCE, other] if first == "panther" else [other, PANTHER_SOURCE]
+    put_first(case, order[0])
+    found = search(case, LESION_2, sources=order)
+    assert [source for source in states(found) if source.startswith("saved:")] == order
+    assert members(found["result"]["candidates"][0]) == order
+    assert panther_members(found)["liver segment 8"] == (pytest.approx(SCORES[2], abs=1e-12), None)
+    # The same model's own run beside them is still one opinion with its saved segment.
+    case.models.masks = {"liver_lesions": {"liver_lesions": truth(case, 2)}}
+    found = search(case, LESION_2, sources=[LIVE, *order])
+    assert states(found)[other] == "not_run" and members(found["result"]["candidates"][0]) == [LIVE, PANTHER_SOURCE]
+
+
+def test_a_kept_lesion_is_a_copy_of_the_models_it_was_opened_from_and_of_no_other(tmp_path, monkeypatch):
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth == 2, SCORES)
+    case.models.masks = {"liver_lesions": {"liver_lesions": truth(case, 2)}, "voxtell": truth(case, 2)}
+    of_panther = keep_lesion(case, search(case, LESION_2, sources=[PANTHER_SOURCE]))
+    of_both = keep_lesion(case, search(case, LESION_2, sources=[LIVE, PANTHER_SOURCE]))
+
+    def row(*sources):
+        (only,) = search(case, LESION_2, sources=list(sources))["result"]["candidates"]
+        return members(only)
+
+    # PANTHER's mark is a second opinion beside TotalSegmentator's, also when only its copy is searched.
+    assert row(LIVE, of_panther) == [LIVE, of_panther]
+    assert row(LIVE, of_both) == [LIVE]
+    assert row(PANTHER_SOURCE, of_panther, of_both) == [PANTHER_SOURCE]
+    assert row("voxtell", of_both) == ["voxtell", of_both]
+    # A finding by organ is another model's, which no search runs.
+    change_revision(case, lambda record: record["operation"]["seed"].update(type="disease_finding"))
+    assert row(LIVE, of_both) == [LIVE, of_both]
+
+
+@pytest.mark.parametrize("lost", ["nothing recorded", "the search is gone"])
+def test_a_segment_of_unknown_origin_is_judged_as_before_scores(tmp_path, monkeypatch, lost):
+    """Equal to a model this search runs, it is that model's. Equal to a saved segment, both count."""
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth == 2, SCORES)
+    case.models.masks = {"liver_lesions": {"liver_lesions": truth(case, 2)}}
+    kept = keep_lesion(case, search(case, LESION_2, sources=[PANTHER_SOURCE]))
+    if lost == "nothing recorded":
+        change_revision(case, lambda record: record["operation"].pop("seed"))
+    else:
+        change_revision(case, lambda record: record["operation"]["seed"].update(search_id="0" * 32))
+    found = search(case, LESION_2, sources=[LIVE, kept])
+    assert states(found)[kept] == "not_run" and members(found["result"]["candidates"][0]) == [LIVE]
+    found = search(case, LESION_2, sources=[PANTHER_SOURCE, kept])
+    assert members(found["result"]["candidates"][0]) == [PANTHER_SOURCE, kept]
+    assert panther_members(found) == {"liver segment 8": (pytest.approx(SCORES[2], abs=1e-12), None)}
+
+
+def test_a_segment_from_before_scores_is_searched_and_says_why_it_has_none(tmp_path, monkeypatch):
+    case = panther_case(tmp_path, monkeypatch, lambda made: made.truth > 0, None)
+    found = search(case, "20 mm lesion in the left kidney", sources=[f"saved:{PANTHER_SEGMENT}"])
+    assert panther_members(found) == {place: (None, "not_recorded") for place, _ in PLACES}
+    assert [entry["scored_by"] for entry in found["sources"] if "scored_by" in entry] == ["PANTHER"]
+
+    # A search saved by the version before had none of these fields, and reads the same.
+    def as_before(record):
+        for source in record["sources"]:
+            source.pop("scored_by", None)
+        for row in record["result"]["candidates"]:
+            for member in row["sources"]:
+                member.pop("score", None), member.pop("score_missing", None)
+
+    case.service.store.change_lesion_search(case.case_id, found["id"], as_before)
+    assert case.client.get(f"{case.searches}/{found['id']}").json() == found
+    assert case.client.get(case.searches).json()["searches"][0]["sources"] == found["sources"]
+    stored = case.service.store.lesion_search(case.case_id, found["id"])
+    assert "score" not in json.dumps(stored)  # Reading never rewrites it.
 
 
 def test_a_second_finding_on_the_scan_reuses_every_model_run(case):

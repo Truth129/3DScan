@@ -19,6 +19,7 @@ import nibabel as nib
 from nibabel import orientations
 import numpy as np
 from scipy import ndimage as ndi
+from scipy.special import expit
 
 from . import liver_crop, panther
 from .imaging import _image, _save_mask
@@ -150,22 +151,38 @@ def resampled_channels(logits, resample, threads=1):
             yield from pool.map(one, range(start, min(start + threads, len(logits))))
 
 
-def full_size_labels(logits, resample, properties, transpose_backward, threads=1):
+def full_size_labels(logits, resample, properties, transpose_backward, threads=1, probability=False):
     """nnU-Net's export, a few channels at a time.
 
     Upstream resamples all channels together, which takes tens of GB for 41 channels on a
     large CT. The result is the same, because the argmax needs only a running best.
+
+    With `probability`, for a network of background and one label, this also gives that label's softmax where
+    it wins, and 0 elsewhere. Of two channels it is the logistic of their difference, so the running best is
+    enough for it too, and its array takes the result.
     """
+    if probability and len(logits) != 2:
+        raise ValueError("Only a network of background and one label gives one probability")
     shape = properties["shape_after_cropping_and_before_resampling"]
     best = np.full(shape, -np.inf, dtype=np.float32)
     labels = np.zeros(shape, dtype=np.uint8)
     for channel, values in enumerate(resampled_channels(logits, resample, threads)):
         winners = values > best
         labels[winners] = channel
-        best[winners] = values[winners]
-    restored = np.zeros(properties["shape_before_cropping"], dtype=np.uint8)
-    restored[tuple(slice(*limits) for limits in properties["bbox_used_for_cropping"])] = labels
-    return restored.transpose(transpose_backward)
+        if probability and channel:
+            chances = expit(values[winners].astype(np.float64) - best[winners])
+            best.fill(0)
+            best[winners] = chances
+        else:
+            best[winners] = values[winners]
+    del values, winners
+
+    def uncropped(cropped):
+        restored = np.zeros(properties["shape_before_cropping"], dtype=cropped.dtype)
+        restored[tuple(slice(*limits) for limits in properties["bbox_used_for_cropping"])] = cropped
+        return restored.transpose(transpose_backward)
+
+    return (uncropped(labels), uncropped(best)) if probability else uncropped(labels)
 
 
 def region_labels(logits, resample, properties, transpose_backward, order, above_half, threads=1):
@@ -245,7 +262,8 @@ def initialize(predictor, model, model_folder, first):
     )
 
 
-def predict(model, model_folder, image, spacing, device, step=lambda _: None):
+def predict(model, model_folder, image, spacing, device, step=lambda _: None, probability=False):
+    """Labels and the PyTorch version, with full_size_labels' probability between them when asked for."""
     import torch
     from nnunetv2.inference.data_iterators import PreprocessAdapterFromNpy
     from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
@@ -262,6 +280,8 @@ def predict(model, model_folder, image, spacing, device, step=lambda _: None):
         weights = iter(())
     manager = predictor.label_manager
     check_labels(model, predictor.dataset_json["labels"], manager.has_regions, manager.regions_class_order)
+    if probability and (model.vote or manager.has_regions):
+        raise RuntimeError(f"{model.name} votes or is region-based, so its label has no single probability")
     plans, configuration = predictor.plans_manager, predictor.configuration_manager
     step("preparing the scan")
     adapter = PreprocessAdapterFromNpy([image], None, [{"spacing": spacing}], None, plans, predictor.dataset_json, configuration)
@@ -291,13 +311,14 @@ def predict(model, model_folder, image, spacing, device, step=lambda _: None):
         threads = export_threads(configuration, configuration.spacing, target, int(np.prod(shape)))
         if manager.has_regions:
             return region_labels(logits, resample, properties, plans.transpose_backward, manager.regions_class_order, above_half, threads)
-        return full_size_labels(logits, resample, properties, plans.transpose_backward, threads)
+        return full_size_labels(logits, resample, properties, plans.transpose_backward, threads, probability)
 
     if not model.vote:
         logits = predictor.predict_logits_from_preprocessed_data(prepared["data"]).cpu()
         del prepared
         step("saving the masks")
-        return export(logits), torch.__version__
+        exported = export(logits)
+        return (*exported, torch.__version__) if probability else (exported, torch.__version__)
     # As the Spinal Cord Toolbox: each fold's own mask, then the voxels more than half the folds mark.
     votes = None
     for fold in range(len(model.folds)):
@@ -318,11 +339,14 @@ def predict(model, model_folder, image, spacing, device, step=lambda _: None):
 
 
 def run(model, model_folder, image, spacing, device, step=lambda _: None):
-    """Labels, the PyTorch version, and CAS-Net's uint8 probability (None for other engines)."""
+    """Labels, the PyTorch version, and a probability: CAS-Net's in uint8, a scored model's in float32, or None."""
     if model.engine == "cas_net":
         from . import cas_net  # Imports PyTorch, which only this child may do.
 
         return cas_net.predict(model, model_folder, image, spacing, device, step)
+    if model.candidate_scores:
+        labels, probability, torch_version = predict(model, model_folder, image, spacing, device, step, probability=True)
+        return labels, torch_version, probability
     return *predict(model, model_folder, image, spacing, device, step), None
 
 
@@ -344,7 +368,7 @@ def liver_box(model, reference, affine, args, step):
 
 
 def one_pass(model, reference, affine, args, step):
-    """Labels on the reference grid, in the image's voxel order, the PyTorch version, and the report's record of a liver crop."""
+    """Labels on the reference grid, in the image's voxel order, the PyTorch version, and the report's record of a liver crop or of scores."""
     source, box, record = reference, (), {}
     if model.crop and not args.crop_folder:
         raise RuntimeError(f"{model.name} needs --crop-folder")
@@ -394,6 +418,9 @@ def one_pass(model, reference, affine, args, step):
         full[box] = native_labels(probability, back)
         _save_mask(full, reference, args.probability)
         del full, probability
+    elif model.candidate_scores:
+        # Back to the scan as the mask goes, so each value stays with its voxel. Such a model has no crop.
+        record = {**record, "candidate_scores": panther.candidate_scores(labels == 1, native_labels(probability, back))}
     return labels, torch_version, record
 
 

@@ -86,6 +86,9 @@ class NnunetModel:
     header_spacing: bool = False
     # Record what PANTHER's own shape filter would say of the mask (scan3d/panther.py). Nothing acts on it.
     shape_filter: bool = False
+    # Keep each connected piece's mean lesion softmax (scan3d/panther.py), for a model of background and one
+    # label without a crop or a vote. It ranks the pieces, and nothing acts on it.
+    candidate_scores: bool = False
     # For a model published in two places: the folder URL of each top folder in files that does not come from url.
     urls: dict[str, str] = field(default_factory=dict)
 
@@ -442,6 +445,7 @@ MODELS = {
             trainer="nnUNetTrainer",
             header_spacing=True,
             shape_filter=True,
+            candidate_scores=True,
             files={
                 "dataset.json": "d4378473a4caa6e873673ce3e61021eec277081032b199dbbd4e776e12e0db6d",
                 "plans.json": "c77e6e9f871c7048ac802d18799e23147ca2994ba1561e82a81fd36273fdcb25",
@@ -718,6 +722,12 @@ MODELS = {
 
 def models_for(modality: str) -> list[NnunetModel]:
     return [model for model in MODELS.values() if modality in model.modalities]
+
+
+def scorer(task: str | None) -> str | None:
+    """The name of the model that scores the pieces of this task's segment, or None."""
+    model = MODELS.get(task)
+    return model.name if model and model.candidate_scores else None
 
 
 def required(model: NnunetModel) -> tuple[NnunetModel, ...]:

@@ -249,7 +249,7 @@ An immutable source image.
 
 ```text
 {id, name, task, group, color, volume_ml, voxel_count, centroid_ras, bounds_ras, qc: string[],
- reference_image_id, relationship?, growable?}
+ reference_image_id, relationship?, growable?, scored_by?}
 ```
 
 A model output's `name` is its label with the model in brackets, such as `Vertebrae L3
@@ -259,6 +259,10 @@ groups, which may name the model or task.
 
 `growable` is true when the segment's CAS-Net run stored its probability, so
 [Grow branch](#preparation-and-segmentation) can use it. Later edits of the segment keep it.
+
+`scored_by` names the model that scores each piece of this segment, which today is only `PANTHER`. Other
+segments omit it. It follows the segment's task, so it is there after a rename, after an edit and on a
+segment from before scores were kept. [Scored candidates](#scored-candidates) reads the scores.
 
 Volumes are `nonzero voxels × |det(affine[:3,:3])| / 1000` mL. `centroid_ras` and `bounds_ras` are
 null for an empty mask. DICOM SEG structures also carry a `dicom_seg` provenance object.
@@ -378,6 +382,7 @@ Revision routes below are relative to `/api/cases/{id}/revisions/{rid}`:
 | `GET .../reports/{report}/{analysis_id}`                    | One report result                                 | No              |
 | `GET .../reports/{report}/{analysis_id}/files/{name}`       | One picture of a report result                    | No              |
 | `GET .../lesion-sources`                                    | What a [lesion search](#lesion-search) can use    | No              |
+| `GET .../lesion-candidates`                                 | [Scored candidates](#scored-candidates)           | No              |
 | `GET`, `POST .../disease-findings`                          | Runs of [findings by organ](#findings-by-organ)   | No              |
 | `GET .../cinematic-reference`                               | Cardiac HU references                             | No              |
 | `GET .../slicer.zip`                                        | Slicer bundle                                     | No              |
@@ -1267,6 +1272,9 @@ routes below. No job, stage, log, file name, URL, error or download repeats it.
   with `available: false`. A search does not run it. Run it from **Segment**, and its segment is then
   a `saved` source.
 
+A `saved` source that is a scored model's own segment also has `scored_by`, such as `"PANTHER"`. Tell it
+by this field, because the reader can change the segment's name. Other sources omit it.
+
 `state` is `waiting` for a source that can be chosen, `not_installed`, `not_run`, or `searched` when
 an optional model has already run on this scan and marked nothing. A model whose files are missing is
 listed as such, and a search never downloads one. `inference_paths` lists the GPUs a search can run
@@ -1297,9 +1305,15 @@ segments alone the CPU lane. A model's earlier output on this scan, from the sam
 - `sources` and `anatomy`: `{id, name, kind, state, reason, marks, small, settings}`. `state` is
   `waiting`, `searched`, `not_run`, `not_installed` or `failed`. One that fails leaves the others'
   candidates standing. `small` counts marks under 3 voxels, which have no diameter and are not
-  listed. `settings` records the model, version, checkpoint digest, options, phrase and device. A
-  saved segment that is the same mask as a model's output, or whose marks all are a model's own, such
-  as a lesion kept from an earlier search, is `not_run`, so it is not counted twice.
+  listed. `settings` records the model, version, checkpoint digest, options, phrase and device.
+  `scored_by` is as above, and is there whatever the `state`, and when every score is missing.
+- A saved segment is `not_run`, with the other source in `reason`, when all its marks are copies, so
+  they are not counted twice. If only some are, those are left out. A copy has the same voxels and comes
+  from the same model: that model's own saved segment, or a lesion saved from a search that listed its
+  mark. Two models that marked the same voxels are two sources, each in the row's `sources`. A segment
+  whose origin was not recorded, such as one drawn by hand or imported, is a copy when it equals the mark
+  of a model this search runs. Equal to another saved segment, both count. Among saved segments, only
+  PANTHER's is looked at for copies.
 - `result`: `null` until the job completes, then `{facts, unread, unchecked, notes, slice_count,
   candidates, software, completed_at}`. `unread` lists the words not understood, and `unchecked`
   those a mask cannot confirm, such as "spiculated".
@@ -1316,6 +1330,23 @@ segments alone the CPU lane. A model's earlier output on this scan, from the sam
 | `centroid_ras`, `point_ras`           | Centroid, and the lesion's own voxel nearest it                                  |
 | `several`, `cut_off`                  | Looks like touching lesions; reaches the edge of the scan                        |
 | `checks`                              | `{kind, words, verdict}`: `fits`, `nearly`, `does_not_fit` or `not_checked`      |
+
+In `sources`, the entry of a scored model's own mark also has `score` and `score_missing`, as in
+[Scored candidates](#scored-candidates). Other entries have neither, and the candidate itself has none:
+its `shown` mask can be another model's, which the score does not describe. `score` has no part in `rank`
+or `strength`, which say how well a candidate fits the text. A search from before scores were kept reads
+`"score": null, "score_missing": "not_recorded"`. From a search of a public CT:
+
+```json
+{
+  "source": "saved:panther_lesion_candidates:lesion_candidates",
+  "slice_mm": 9.5,
+  "volume_ml": 0.314,
+  "shown": true,
+  "score": 0.954571561081203,
+  "score_missing": null
+}
+```
 
 **`GET .../revisions/lesion-{search_id}-{rank}`** is a candidate alias: a read-only view of that
 candidate over the case's segments, for the routes marked **Yes** above. Its structure ID is
@@ -1336,6 +1367,101 @@ or `null` to withdraw. Every verdict is kept in order, and the last one counts.
 settings, candidates and verdicts. It leaves out the typed text and its words, saved segments' names,
 error texts and who gave a verdict. A `saved` source whose `settings.task` is `custom` was made by a
 reader, so leave it out when counting how often the models found a lesion.
+
+## Scored candidates
+
+Research use only, not for diagnostic use. PANTHER marks every candidate lesion in one segment, and each
+connected piece of it, joined by shared faces, is a candidate with PANTHER's own **model score**: the mean
+of the network's lesion softmax over the piece's voxels, as PANTHER's authors define it.
+
+**A model score ranks candidates. It is not a probability that one is a lesion.** A voxel is in the mask
+only when its softmax is above 0.5, so a score lies between 0.5 and 1 and never below. A bar from 0 to 1
+would make every candidate look good. PANTHER's authors can delete pieces that score 0.65 or less, and
+leave that off. 3DScan deletes, hides and holds back nothing for its score.
+
+**`GET .../revisions/{rid}/lesion-candidates?structure_id={id}`** returns the candidates of one segment as
+that revision holds it. It needs no lesion search. This one is of a public CT, with two of its nine
+candidates:
+
+```json
+{
+  "case_id": "01a2d2e5e394739c8b734c00684c9806",
+  "revision_id": "01a2d2e611fb7557bcb14030fd3ee06c",
+  "structure_id": "panther_lesion_candidates:lesion_candidates",
+  "reference_image_id": "8f08a9be630100eb5034b9a1b2e11406",
+  "scored_by": "PANTHER",
+  "model_version": "hf-6fdd848",
+  "slice_count": 75,
+  "small": 0,
+  "candidates": [
+    {
+      "number": 1,
+      "score": 0.7023458664888372,
+      "score_missing": null,
+      "slice_mm": 23.7,
+      "longest_mm": 24.8,
+      "volume_ml": 3.29,
+      "voxel_count": 1331,
+      "slice": 24,
+      "slices": [22, 25],
+      "centroid_ras": [-71.191, 45.847, -251.002],
+      "point_ras": [-71.084, 45.703, -253.0],
+      "point_slice": 23,
+      "bounds_ras": [
+        [-81.28, 31.992, -260.5],
+        [-60.889, 55.898, -240.5]
+      ]
+    },
+    {
+      "number": 5,
+      "score": 0.9834368285624671,
+      "score_missing": null,
+      "slice_mm": 17.2,
+      "longest_mm": 20.2,
+      "volume_ml": 2.598,
+      "voxel_count": 1051,
+      "slice": 58,
+      "slices": [56, 58],
+      "centroid_ras": [41.687, -47.435, -82.258],
+      "point_ras": [41.416, -47.109, -83.0],
+      "point_slice": 57,
+      "bounds_ras": [
+        [34.033, -55.898, -90.5],
+        [50.205, -39.023, -75.5]
+      ]
+    }
+  ],
+  "notice": "Research use only. Not for diagnostic use. A model score ranks candidates and is not a probability."
+}
+```
+
+| Field                                 | Meaning                                                                           |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
+| `scored_by`                           | The model whose scores these are                                                  |
+| `model_version`                       | Its version in the run that gave the scores, or `null` if that run kept none      |
+| `slice_count`                         | Slices of the scan along its acquired axis                                        |
+| `small`                               | Pieces under 3 voxels, which have no diameter and are not listed                  |
+| `number`                              | From 1, in the mask's voxel order. Names the piece in this revision only          |
+| `score`                               | The model score, unrounded, or `null`                                             |
+| `score_missing`                       | `null` when there is a score, or else `not_recorded` or `edited`                  |
+| `slice_mm`, `longest_mm`, `volume_ml` | Longest diameter on an acquired slice and in 3D, and volume                       |
+| `voxel_count`                         | Voxels of the piece                                                               |
+| `slice`, `slices`                     | Index from 0 of the slice with the longest diameter; the first and last           |
+| `centroid_ras`, `bounds_ras`          | RAS millimetres. The centroid can lie outside a curved piece                      |
+| `point_ras`                           | The piece's own voxel nearest its centroid; move the slices there                 |
+| `point_slice`                         | Index from 0 of the slice `point_ras` lies on, which can differ from `slice`      |
+
+- `not_recorded`: PANTHER ran before scores were kept, or `scan3d include-all` restored the segment and
+  the run's sealed record was gone, changed or a later run's. Run PANTHER again from **Segment**. That
+  gives scores, and replaces the segment with PANTHER's own output, edits included. The earlier revision
+  keeps the edited one.
+- `edited`: the piece is not one the run scored. It was changed, joined, split or added later.
+- A score belongs to the exact voxels it was computed on. After an edit, the pieces nobody touched keep
+  theirs, and their `number` can change.
+- The list is in `number` order, not by score. Sizes and positions are those a lesion search gives for the
+  same piece. An emptied segment gives `"candidates": []`.
+- 400 `No model scores the candidates of this segment` for any segment without `scored_by`, 400 for a
+  candidate alias, 404 for an unknown case, revision or segment, and 422 without `structure_id`.
 
 ## Findings by organ
 

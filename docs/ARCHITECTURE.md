@@ -66,6 +66,8 @@ viewer rather than replacing one.
 | `scan3d/lumen_ct.py`                                                    | Lumen mask widths corrected from the CT values          |
 | `scan3d/lesion_search.py`, `lesion_text.py`                             | Lesion search job, sources, verdicts; reading the text  |
 | `scan3d/lesion_candidates.py`, `lesion_ranking.py`                      | Candidate lesions' geometry, and ranking by the text    |
+| `scan3d/candidate_scores.py`, `panther.py`                              | PANTHER's model score for each candidate                |
+| `scan3d/saved_runs.py`                                                  | A finished run's record, checked before it is reused    |
 | `scan3d/disease_findings.py`, `disease_worker.py`                       | Findings by organ: the job, and the model's own process |
 | `scan3d/reports.py`, `*_report.py`, `report_worker.py`                  | Measurement reports, their definitions and worker       |
 | `scan3d/orthanc*.py`, `dicom_*.py`, `osirix_roi*.py`                    | Orthanc connector, DICOM SEG and view, OsiriX ROIs      |
@@ -211,6 +213,27 @@ SQLite holds JSON records in `cases`, `image_assets`, `revisions`, `jobs`, `revi
   is a connected piece on the scan's grid. What its shape filter would have said is in the run's
   `inference.json`, as the task's `shape_filter` (`distance`, `limit`, `upstream_would_delete`).
   Nothing reads it.
+  The worker also keeps each candidate's model score, the mean lesion softmax over the piece. It takes
+  the softmax from the two resampled channels it already holds for the argmax, and writes no probability
+  file. Each score is saved under a SHA-256 of its piece's voxels and place on the scan's grid
+  (`scan3d/candidate_scores.py`), in the run's `<task>-report.json` as `candidate_scores` and with the
+  segment, which carries it from revision to revision. Reading a score takes the fingerprint of the
+  piece as the mask holds it now, so an edited piece finds none, its neighbours keep theirs, and a
+  damaged mask file borrows none. The way a fingerprint is made is part of the saved data: a change to
+  it loses every score saved before. Segment never reuses a PANTHER run from before scores, because the
+  key of a run that has them includes `panther.py`'s hash. No other model's key changed. Every key includes
+  the hash of `segmentation.py`, so a change there makes each case run its models again.
+- **Reusing a run.** `inference/<key>/complete.json` holds a finished run's segments and manifest, the
+  SHA-256 of each mask and probability file under its segment's ID, and a SHA-256 of itself, its seal
+  (`scan3d/saved_runs.py`). Before a run is reused, the record must match its seal and the
+  `inference.json` beside it, name the requested scan's SHA-256, and have its files in this case's folder
+  for that run, each with its saved hash. If not, or if a field is missing, the model runs again. A run
+  stored before seals is still reused, without scores. Its files only have to be there, so a mask or a
+  label changed since then is not noticed. An edit writes a new mask file, so it never stops a reuse.
+- **Restoring a run.** `include-all` never runs a model. It compares the run's own `inference.json` with the
+  revision and the scan. Scores come only from a sealed record of that same run, and with one a mask
+  that no longer has its saved hash is refused. Where that record is gone, was changed, is from before
+  seals or is a later run's, the masks are restored without scores and without a comparison of hashes.
 
 Other tables:
 
@@ -602,6 +625,13 @@ Rules that matter:
 - VoxTell gets a fixed phrase from its own bank, never the typed words.
 - A candidate opened for correction is an ordinary new-segment draft whose first mask is the
   candidate, so saved revisions never change.
+- PANTHER's model score stays with PANTHER's own mark in a row and has no part in the match.
+- A copy is told from a second opinion by where a saved segment came from, and equal voxels only confirm
+  it. A model's segment names its task. A reader's is followed through its revisions to the search row or
+  finding it was opened from, and is a copy of the models in that row. Two models that marked the same
+  voxels are two sources. Where nothing was recorded, as for a segment drawn by hand or imported, one
+  equal to the mark of a model that the search runs counts as that model's, and one equal to another
+  saved segment, PANTHER's included, counts beside it.
 - `marks.npz` is the record, and `mask-<rank>.nii.gz` only a copy of one mark. Before the copy is shown
   or opened as a draft it is compared with its mark, and written again if it differs. Each process
   compares a file once, and again when either file changes. Findings by organ use the same code.

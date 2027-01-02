@@ -22,7 +22,7 @@ import re
 
 import numpy as np
 
-from . import __version__, identity, imaging, inference_paths, nnunet_models, voxtell
+from . import __version__, candidate_scores, identity, imaging, inference_paths, nnunet_models, voxtell
 from .errors import NotFound
 from .fileio import atomic_destination, atomic_json, hash_file
 from .identifiers import identifier
@@ -149,9 +149,10 @@ def _sources(service, revision):
     segmentable = "segmentation" in asset["capabilities"]
     entries = []
 
-    def add(kind, source, name, reason, state=None, settings=None):
+    def add(kind, source, name, reason, state=None, settings=None, scored_by=None):
         state = state or ("not_installed" if reason else "waiting")
-        entries.append({"id": source, "name": name, "kind": kind, "state": state, "available": state == "waiting", "reason": reason, "settings": settings})
+        entry = {"id": source, "name": name, "kind": kind, "state": state, "available": state == "waiting", "reason": reason, "settings": settings}
+        entries.append(entry | ({"scored_by": scored_by} if scored_by else {}))
 
     for task in LESION_TASKS.get(asset["modality"], ()) if segmentable else ():
         add("model", f"totalsegmentator:{task}", _label(task), _task_state(task, asset["modality"]))
@@ -161,7 +162,7 @@ def _sources(service, revision):
             add("model", f"nnunet:{model.id}", model.label, reason, state, settings)
     for structure in revision["structures"]:
         if lesion_like(structure["name"], structure["id"]) and structure.get("voxel_count") != 0:
-            add("saved", f"saved:{structure['id']}", f"{structure['name']}, saved segment", None)
+            add("saved", f"saved:{structure['id']}", f"{structure['name']}, saved segment", None, scored_by=nnunet_models.scorer(structure.get("task")))
     return entries
 
 
@@ -219,7 +220,7 @@ def start(service, case_id, revision_id, text, chosen=None, anatomy=True, infere
     for entry in offered:
         left_out = entry["state"] == "waiting" and chosen is not None and entry["id"] not in chosen
         source = {key: entry[key] for key in ("id", "name", "kind", "reason")} | {"state": "not_run" if left_out else entry["state"], "marks": 0, "small": 0}
-        listed.append(source | ({"settings": entry["settings"]} if entry["settings"] else {}))
+        listed.append(source | {key: entry[key] for key in ("settings", "scored_by") if entry.get(key)})
     if not any(entry["state"] == "waiting" for entry in listed):
         raise ValueError("Choose at least one source that is available")
     finding = read_finding(text)
@@ -258,7 +259,77 @@ def _state(record, job):
 
 def _shown(record, job):
     keep = ("id", "case_id", "revision_id", "job_id", "text", "created_at", "sources", "anatomy", "result")
+    record = _with_scores(record)
     return {key: record.get(key) for key in keep} | _state(record, job) | {"verdict": _verdict(record), "notice": NOTICE}
+
+
+def _scored(source):
+    """The model that scores a source's marks, from the segment's task in its ID, or None."""
+    kind, _, structure = source["id"].partition(":")
+    return nnunet_models.scorer(structure.partition(":")[0]) if kind == "saved" else None
+
+
+def _model(source):
+    """What marked a source, by its ID: a TotalSegmentator task, VoxTell or an optional model. None for a reader's or an imported segment."""
+    from .segmentation_options import task_ids
+
+    kind, _, name = source.partition(":")
+    if kind != "saved":
+        return name or kind
+    task = name.partition(":")[0]
+    return task if any(task in task_ids(modality) for modality in LESION_TASKS) else None
+
+
+def _origin(service, revision, source):
+    """The models whose marks a saved segment holds, by what the case recorded, or None where it recorded nothing.
+
+    A model's own segment names its task. A reader's is followed to the search row or finding it was opened
+    from. Its voxels never tell, because two models can mark the same ones.
+    """
+    if model := _model(source):
+        return {model}
+    seed = _seed(service, revision, source.partition(":")[2])
+    if seed is None:
+        return None
+    if seed["type"] != KIND:
+        return {seed["type"]}  # A finding by organ, whose model no search runs.
+    try:
+        record = service.store.lesion_search(revision["case_id"], seed["search_id"])
+        row = _candidate(record, seed["rank"])
+        before = service.store.revision(revision["case_id"], record["revision_id"])
+    except (NotFound, ValueError):
+        return None
+    return set().union(*(_origin(service, before, member["source"]) or () for member in row["sources"])) or None
+
+
+def _seed(service, revision, structure_id):
+    """What a reader's segment was opened from, as the revision that first held it recorded."""
+    while any(structure["id"] == structure_id for structure in revision["structures"]):
+        operation = revision.get("operation") or {}
+        if "new_structure" in operation and operation.get("structure_id") == structure_id:
+            return operation.get("seed")
+        try:
+            revision = service.store.revision(revision["case_id"], revision["parent_id"]) if revision.get("parent_id") else {"structures": []}
+        except NotFound:
+            return None
+    return None
+
+
+def _with_scores(record):
+    """A record as it is read. One from before scores were kept says so on each mark that would have one."""
+    scored = {source["id"]: model for source in record["sources"] if "scored_by" not in source and (model := _scored(source))}
+    if not scored:
+        return record
+    sources = [source | ({"scored_by": scored[source["id"]]} if source["id"] in scored else {}) for source in record["sources"]]
+    missing = {"score": None, "score_missing": candidate_scores.NOT_RECORDED}
+    result = record["result"] and {
+        **record["result"],
+        "candidates": [
+            {**row, "sources": [(missing if member["source"] in scored else {}) | member for member in row["sources"]]}
+            for row in record["result"]["candidates"]
+        ],
+    }
+    return {**record, "sources": sources, "result": result}
 
 
 def _verdict(record):
@@ -309,7 +380,9 @@ class _Reader:
             raise ValueError("This search belongs to another reference image")
         self.ct = Path(self.revision["ct_file"])
         self.image, self.affine = imaging._image(self.ct)
-        self.digests = {}  # a model's mask file bytes, so its saved copy is not counted as a second opinion
+        self.digests = {}  # a model's mask file bytes, and under which source, so its saved copy is not counted as a second opinion
+        self.scored = {}  # a scored source's segment, whose scores its own marks may have
+        self.origins = {}  # the models each saved source read so far came from, or None where the case does not say
 
     def mask(self, path):
         return imaging._binary(Path(path), self.image, self.affine)[0]
@@ -343,13 +416,22 @@ class _Reader:
             **_card(self.job),
         }
 
+    def may_copy(self, source, other):
+        """Whether a saved source can hold another source's marks again, so that equal ones are one opinion.
+
+        One whose origin the case does not say is taken for a copy of a model this search runs, and of no saved segment.
+        """
+        origin = self.origins[source]
+        return not other.startswith("saved:") if origin is None else _model(other) in origin
+
     def read(self, source):
         """A source's mask on the scan's grid and what made it, or (None, why) when it repeats another's."""
         kind, _, name = source["id"].partition(":")
         if kind == "totalsegmentator":
             structures, settings = self.task(name)
             found = [entry for entry in structures if lesion_like(entry["id"].rsplit(":", 1)[-1])]
-            self.digests.update({hash_file(Path(entry["mask_file"])): source["name"] for entry in found})
+            for entry in found:
+                self.digests.setdefault(hash_file(Path(entry["mask_file"])), {})[source["id"]] = source["name"]
             return self.union(entry["mask_file"] for entry in found), settings
         if kind == "voxtell":
             path, settings = self.voxtell(self.record["phrase"])
@@ -357,9 +439,12 @@ class _Reader:
         structure = next((entry for entry in self.revision["structures"] if entry["id"] == name), None)
         if structure is None:
             raise ValueError("This segment is no longer in the revision")
+        self.origins[source["id"]] = _origin(self.service, self.revision, source["id"])
         digest = hash_file(Path(structure["mask_file"]))
-        if digest in self.digests:
-            return None, f"The same mask as {self.digests[digest]}."
+        if same := [name for other, name in self.digests.get(digest, {}).items() if self.may_copy(source["id"], other)]:
+            return None, f"The same mask as {same[-1]}."
+        if nnunet_models.scorer(structure.get("task")):
+            self.scored[source["id"]] = structure
         return self.mask(structure["mask_file"]), {
             "revision_id": self.revision["id"],
             "structure_id": name,
@@ -473,7 +558,10 @@ def run(service, job):
     reader = _Reader(service, job, record)
     marks, states = [], []
     names = {source["id"]: source["name"] for source in record["sources"]}
-    for source in record["sources"]:
+    order = {source["id"]: number for number, source in enumerate(record["sources"])}
+    # A scored model's segment before the other saved ones, so a lesion kept from it is known as its copy
+    # wherever the two stand in the revision.
+    for source in sorted(record["sources"], key=lambda source: source["kind"] == "saved" and not _scored(source)):
         if source["state"] != "waiting":
             states.append(source)
             continue
@@ -491,8 +579,11 @@ def run(service, job):
         found, small = split(source["id"], mask)
         del mask
         if source["kind"] == "saved":
-            # A lesion kept from an earlier search is that model's own mark, not a second opinion on it.
-            models = [mark for mark in marks if not mark.source.startswith("saved:")]
+            # A lesion kept from an earlier search is that model's own mark, not a second opinion on it. Two models
+            # that marked the same voxels are two.
+            models = [
+                mark for mark in marks if (not mark.source.startswith("saved:") or mark.source in reader.scored) and reader.may_copy(source["id"], mark.source)
+            ]
             copied = {id(mark): names[other] for mark in found if (other := same_mark(mark, models))}
             if found and len(copied) == len(found):
                 reason = f"The same marks as {' and '.join(sorted(set(copied.values())))}."
@@ -501,6 +592,8 @@ def run(service, job):
             found = [mark for mark in found if id(mark) not in copied]
         marks += found
         states.append({**source, "state": "searched", "marks": len(found), "small": small, "settings": settings})
+    marks.sort(key=lambda mark: order[mark.source])
+    states.sort(key=lambda state: order[state["id"]])
     service.stage(job, "Measuring the candidates")
     values = imaging._ct_array(reader.ct, reader.image) if marks and reader.asset["modality"] == "CT" else None
     scene = Scene(merge(marks), reader.affine, reader.image.shape, values, check=lambda: service.check_cancel(job))
@@ -521,7 +614,7 @@ def run(service, job):
         "unchecked": finding.unchecked,
         "notes": notes,
         "slice_count": reader.image.shape[slice_axis(reader.affine)],
-        "candidates": [_row(number, *entry, scene) for number, entry in enumerate(ranked, 1)],
+        "candidates": [_row(number, *entry, scene, reader.scored) for number, entry in enumerate(ranked, 1)],
         "software": {"version": __version__, "matching_sha256": _CODE},
         "completed_at": now(),
     }
@@ -545,7 +638,7 @@ def _number(value, digits=1):
     return None if value is None else round(float(value), digits)
 
 
-def _row(number, candidate, checks, strength, scene):
+def _row(number, candidate, checks, strength, scene, scored):
     members = []
     for mark in candidate.marks:
         across, volume = size(mark, scene.affine)
@@ -555,6 +648,8 @@ def _row(number, candidate, checks, strength, scene):
                 "slice_mm": _number(max(width for width, _ in across.values())),
                 "volume_ml": _number(volume, 3),
                 "shown": mark is candidate.shown,
+                # On the mark and never on the row, which can show another model's mask.
+                **(candidate_scores.score(scored[mark.source], mark) if mark.source in scored else {}),
             }
         )
     where = scene.where(candidate)
@@ -747,6 +842,7 @@ def export(service, case_id):
     service.store.get("cases", case_id)
     listed = []
     for record, _ in service.store.lesion_searches(case_id):
+        record = _with_scores(record)
         if not (result := record["result"]):
             continue
         listed.append(
