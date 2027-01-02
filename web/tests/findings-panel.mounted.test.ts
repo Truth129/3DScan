@@ -190,6 +190,34 @@ describe('Findings by organ', () => {
     expect(view.button('Show 3 more')).toBeTruthy();
   });
 
+  it('offers no fold when the finding on the slices is the only one below the first three', async () => {
+    serve(
+      run({}, [
+        organ(
+          'liver',
+          'liver',
+          [1, 2, 3, 4].map(rank => finding(rank, -rank)),
+        ),
+      ]),
+    );
+    const shown = shallowRef<string | undefined>('finding-f1-4');
+    const view = mount(FindingsPanel, () => ({ ...props, shown: shown.value }));
+    const folds = () => view.all(element => element.tagName === 'BUTTON' && /^Show (fewer|\d+ more)$/.test(element.textContent!.trim()));
+    await settled();
+    expect(ranks(view)).toEqual([1, 2, 3, 4]);
+    expect(folds()).toHaveLength(0);
+    shown.value = undefined;
+    await settled();
+    expect(ranks(view)).toEqual([1, 2, 3]);
+    click(view.button('Show 1 more'));
+    await settled();
+    expect(ranks(view)).toEqual([1, 2, 3, 4]);
+    expect(view.button('Show fewer')).toBeTruthy();
+    shown.value = 'finding-f1-4';
+    await settled();
+    expect(folds()).toHaveLength(0);
+  });
+
   it('says why it cannot run here, and still lists an earlier run', async () => {
     serve(run());
     vi.mocked(findingsApi.overview).mockResolvedValue(overview([run()], { available: false, reason: 'Disease Foundation is not installed.' }));

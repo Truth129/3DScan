@@ -302,8 +302,15 @@ scans in its authors' own test, and no external validation was found.
 - A candidate you change has no score any more, and the others keep theirs. A PANTHER result from before
   scores were kept has none until you run PANTHER again, which replaces the segment with a new one. The
   earlier revision keeps your edits.
-- For now the scores are read through the [API](API.md#scored-candidates). The viewer does not show them
-  yet.
+- Select the segment under **Segments** to list its candidates, highest model score first. Each row has
+  the longest diameter on a slice, the score, the slice it opens and the volume. Choose a row to move
+  the slices there. It stays marked until you choose another, also while you scroll. The first five show,
+  and the button below them lists the rest. Candidates without a score come last and say why. With
+  **Before**, the list is the parent revision's, and choosing a row still moves the slices, which keep the
+  current masks. A draft under review changes the list only once saved. The list says so in both cases.
+- A score reads **over 0.99** where it would round to 1.00. A
+  [lesion search](#find-a-described-lesion) shows the scores too, and the
+  [API](API.md#scored-candidates) has them unrounded.
 - Each candidate is a separate piece of the segment. In the **Refine** tab, **Remove component at
   seed** drops one, and **Keep component at seed** keeps only one, each as a new revision. The last
   piece can only be erased in **Direct edit**.
@@ -979,6 +986,14 @@ saved.
 - **This is the right one** or **None of these** records your verdict with the search. After **None of
   these**, put the crosshair on the lesion and choose **It is at the crosshair**. Choose the verdict
   again to take it back.
+
+When [PANTHER](#compare-a-second-model)'s segment is one of the sources, each row also gives the
+**PANTHER model score**, or says why there is none. It is how strongly PANTHER marked the lesion, and
+has no part in the match. **Order** starts at **Best match** and can put the highest **Model score**
+first. Every candidate stays in the list, those without a score come last, and the numbers keep the best
+match order. When nothing PANTHER marked is in the list, the panel says so once. Where several
+models marked a lesion, the score is for PANTHER's own mark. The open row says so when the outline shown
+is another model's.
 
 **Searches of this case** reopens earlier ones. **Download JSON** has the sources, versions,
 settings, candidates and verdicts, to count later how often each source found the lesion and how

@@ -27,6 +27,8 @@ export interface Structure {
   reference_image_id?: string;
   /** The segment's CAS-Net run stored its probability, so Grow branch can use it. */
   growable?: boolean;
+  /** The model that scores each connected piece of this segment, whatever the segment is called now. */
+  scored_by?: string;
 }
 export interface Series {
   sequence_name?: string | null;

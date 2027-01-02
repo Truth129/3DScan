@@ -7,12 +7,17 @@ import {
   LESION_NOTICE,
   MAX_FINDING,
   STRENGTHS,
+  byScore,
   fitGroups,
   isActive,
   lesionAlias,
   lesionApi,
   lesionDownloadUrl,
   lesionPreview,
+  noScores,
+  scoreHelp,
+  scoreMissingText,
+  scoreText,
   placeText,
   sourceText,
   verdictText,
@@ -40,6 +45,7 @@ const listed = ref<ListedSearch[]>([]),
   opening = ref(0),
   judging = ref(false),
   all = ref(false),
+  order = ref<'match' | 'score'>('match'),
   error = ref('');
 
 const available = computed(() => offered.value?.sources.filter(source => source.available) ?? []);
@@ -60,7 +66,21 @@ const pathLine = computed(() =>
   ),
 );
 const candidates = computed(() => search.value?.result?.candidates ?? []);
-const rows = computed(() => (all.value ? candidates.value : candidates.value.slice(0, FIRST_ROWS)));
+/** The model whose marks are scored, and its own entry in a row, which can show another model's mask. */
+const scorer = computed(() => search.value?.sources.find(source => source.scored_by));
+const own = (row: LesionCandidate) => row.sources.find(member => member.source === scorer.value?.id);
+const scored = computed(() => candidates.value.some(row => own(row)?.score != null));
+/** Why there is no score: said on each row, or once above the list when the whole run kept none. */
+const unrecorded = computed(() => candidates.value.some(row => own(row)?.score_missing === 'not_recorded'));
+const explained = computed(() => !unrecorded.value && candidates.value.some(own));
+/** It was read, and nothing it marked is listed: no mark, or only ones too small. The sources say which. */
+const unlisted = computed(() => scorer.value?.state === 'searched' && !!candidates.value.length && !candidates.value.some(own));
+const byModelScore = computed(() => scored.value && order.value === 'score');
+const ordered = computed(() =>
+  byModelScore.value ? [...candidates.value].sort((a, b) => byScore(own(a)?.score, own(b)?.score) || a.rank - b.rank) : candidates.value,
+);
+/** The row whose mask is on the slices stays listed wherever the order puts it. */
+const rows = computed(() => ordered.value.filter((row, index) => all.value || index < FIRST_ROWS || isShown(row)));
 const more = computed(() => candidates.value.length - rows.value.length);
 const searchedNames = computed(() => search.value?.sources.filter(source => source.state === 'searched').map(source => source.name) ?? []);
 const sourceNames = (row: LesionCandidate) =>
@@ -100,6 +120,7 @@ function install(next: LesionSearch | undefined) {
   const from = ++installs;
   if (next?.id !== search.value?.id) {
     all.value = false;
+    order.value = 'match';
     // A mark chosen while the other search was on its way goes with its own list.
     emit('show', undefined);
   }
@@ -317,13 +338,30 @@ async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: nu
         <p v-if="search.result.unchecked.length" class="help">Not checked, appearance only: {{ search.result.unchecked.join(', ') }}</p>
         <p v-for="note in search.result.notes" :key="note" class="help">{{ note }}</p>
         <p v-if="candidates.length" class="help" role="status">
-          Best match first. The search covers only what these sources marked: {{ searchedNames.join(', ') }}.
+          {{ byModelScore ? 'Highest model score first. The numbers keep the best match order.' : 'Best match first.' }} The search covers only what these
+          sources marked: {{ searchedNames.join(', ') }}.
         </p>
         <p v-else class="lesion-empty" role="status">
           {{ searchedNames.length ? `The sources marked nothing: ${searchedNames.join(', ')}.` : 'No source could be read.' }}
         </p>
 
-        <ol v-if="candidates.length" class="lesion-list" aria-label="Candidate lesions, best match first">
+        <p v-if="unrecorded" class="help">{{ noScores(scorer!.scored_by!) }}</p>
+        <p v-else-if="unlisted" class="help">No model scores: {{ scorer!.scored_by }} has no mark in this list.</p>
+        <template v-else-if="scored">
+          <p class="help">{{ scoreHelp(scorer!.scored_by!) }}</p>
+          <div class="lesion-order">
+            <span id="lesion-order">Order</span>
+            <div class="comparison-toggle" role="group" aria-labelledby="lesion-order">
+              <button type="button" :class="{ active: !byModelScore }" :aria-pressed="!byModelScore" @click="order = 'match'">Best match</button
+              ><button type="button" :class="{ active: byModelScore }" :aria-pressed="byModelScore" @click="order = 'score'">Model score</button>
+            </div>
+          </div>
+        </template>
+        <ol
+          v-if="candidates.length"
+          class="lesion-list"
+          :aria-label="byModelScore ? 'Candidate lesions, highest model score first' : 'Candidate lesions, best match first'"
+        >
           <li v-for="row in rows" :key="row.rank" class="lesion-row" :class="{ shown: isShown(row), right: isRight(row) }" :data-rank="row.rank">
             <button
               type="button"
@@ -339,6 +377,12 @@ async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: nu
               <span class="lesion-place">{{ placeText(row) }}</span>
               <span class="lesion-where">Slice {{ row.slice + 1 }} of {{ search.result.slice_count }} · S {{ row.point_ras[2].toFixed(0) }} mm</span>
               <span class="lesion-from">{{ sourceNames(row) }}</span>
+              <template v-if="explained">
+                <span v-if="own(row)?.score != null" class="lesion-score"
+                  >{{ scorer!.scored_by }} model score <em>{{ scoreText(own(row)!.score!) }}</em></span
+                >
+                <span v-else class="lesion-score">No model score. {{ scoreMissingText(own(row)?.score_missing, scorer!.scored_by!) }}</span>
+              </template>
               <span v-for="group in fitGroups(row)" :key="group.verdict" class="lesion-fit" :class="group.verdict">{{ group.label }}: {{ group.words }}</span>
             </button>
             <p v-if="row.several" class="lesion-flag">May be more than one lesion in one mark.</p>
@@ -346,6 +390,9 @@ async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: nu
             <div v-if="isShown(row)" class="lesion-details">
               <p>{{ details(row) }}</p>
               <p v-if="row.sources.length > 1">{{ sizes(row) }}</p>
+              <p v-if="own(row)?.score != null && !own(row)!.shown">
+                The score is for {{ scorer!.scored_by }}'s own {{ own(row)!.slice_mm.toFixed(1) }} mm mark, not for the outline shown.
+              </p>
             </div>
             <div v-if="isShown(row) || isRight(row)" class="lesion-actions">
               <button type="button" class="button primary compact" :disabled="!!opening" @click="use(row)">
@@ -590,6 +637,25 @@ async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: nu
 .lesion-strength.possible {
   border-color: #7b6837;
   color: #ecd8a9;
+}
+.lesion-order {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+/* A finger needs more than a pointer: as high as the app's other row buttons at this width. */
+@media (max-width: 1000px) {
+  .lesion-order button {
+    min-height: 36px;
+    padding-inline: 12px;
+  }
+}
+.lesion-score em {
+  font: 11px var(--mono);
+  color: var(--white);
 }
 .lesion-place {
   font-size: 11px;

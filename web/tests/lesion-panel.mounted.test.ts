@@ -7,9 +7,11 @@ import {
   lesionAlias,
   lesionApi,
   placeText,
+  scoreText,
   sourceText,
   type LesionCandidate,
   type LesionPreview,
+  type SearchedSource,
   type LesionSearch,
   type LesionSources,
 } from '../src/lib/lesions';
@@ -431,7 +433,190 @@ describe('Find a described lesion', () => {
   });
 });
 
+/** A search of PANTHER's saved segment beside VoxTell. `scores` gives each row's PANTHER entry, or none for a row it did not mark. */
+const PANTHER = 'saved:panther_lesion_candidates:lesion_candidates';
+type Score = number | 'edited' | 'not_recorded' | undefined;
+const scoredSearch = (scores: Score[], more: Partial<LesionSearch> = {}) =>
+  found(
+    scores.length,
+    {
+      sources: [source('voxtell', 'VoxTell', 'searched', 1), { ...source(PANTHER, 'My renamed segment, saved segment', 'searched', 1), scored_by: 'PANTHER' }],
+      ...more,
+    },
+    scores.map((score, index) =>
+      row(index + 1, {
+        sources:
+          score === undefined
+            ? [{ source: 'voxtell', slice_mm: 9.1, volume_ml: 0.3, shown: true }]
+            : [
+                {
+                  source: PANTHER,
+                  slice_mm: 21.94,
+                  volume_ml: 0.3,
+                  shown: true,
+                  score: typeof score === 'number' ? score : null,
+                  score_missing: typeof score === 'number' ? null : score,
+                },
+              ],
+      }),
+    ),
+  );
+const ranks = (view: ReturnType<typeof mount>) => rows(view).map(element => Number(element.getAttribute('data-rank')));
+async function opened(search: LesionSearch, more: () => Record<string, unknown> = () => ({})) {
+  vi.mocked(lesionApi.list).mockResolvedValue([listed(search)]);
+  vi.spyOn(lesionApi, 'read').mockResolvedValue(search);
+  const view = mount(LesionPanel, () => ({ ...props, ...more() }));
+  await settled();
+  return view;
+}
+
+describe("PANTHER's model score in a lesion search", () => {
+  it('names whose score it is, apart from the match, and says briefly why one is missing', async () => {
+    const view = await opened(scoredSearch([0.5512, 'edited', undefined, 0.9976]));
+    const texts = rows(view).map(element => element.textContent!);
+    expect(texts[0]).toContain('PANTHER model score 0.55');
+    expect(texts[1]).toContain('No model score. Edited after PANTHER ran.');
+    expect(texts[2]).toContain('No model score. Not marked by PANTHER.');
+    expect(texts[3]).toContain('PANTHER model score over 0.99');
+    for (const text of texts) expect(text).not.toMatch(/%|score 0\.00|score 1\.00/);
+    expect(view.all(element => element.className.includes('lesion-strength'))[0].textContent).toBe('Strong match');
+    expect(view.text().match(/Model scores run from 0\.5 to 1\. They rank PANTHER's marks and are not the chance of a lesion\./g)).toHaveLength(1);
+  });
+
+  it('starts at the best match, and orders by the full score with the missing ones last and none left out', async () => {
+    const view = await opened(scoredSearch(['edited', 0.7104, 0.7149, undefined, 0.5001, 0.93, 0.7149]));
+    expect(ranks(view)).toEqual([1, 2, 3, 4, 5]);
+    expect(view.button('Best match')!.getAttribute('aria-pressed')).toBe('true');
+    expect(view.labelled('Candidate lesions, best match first')).toBeTruthy();
+    click(view.button('Show 2 more'));
+    click(view.button('Model score'));
+    await settled();
+    // 3 and 2 both read 0.71, and 3 and 7 are equal.
+    expect(ranks(view)).toEqual([6, 3, 7, 2, 5, 1, 4]);
+    expect(view.button('Model score')!.getAttribute('aria-pressed')).toBe('true');
+    expect(view.button('Best match')!.getAttribute('aria-pressed')).toBe('false');
+    expect(view.labelled('Candidate lesions, highest model score first')).toBeTruthy();
+    expect(view.text()).toContain('Highest model score first. The numbers keep the best match order.');
+    click(view.button('Best match'));
+    await settled();
+    expect(ranks(view)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('keeps the mask on the slices with its own row in either order', async () => {
+    const shown = shallowRef<LesionPreview>(),
+      show = vi.fn((next?: LesionPreview) => void (shown.value = next));
+    const view = await opened(scoredSearch([0.51, 0.6, 0.7, 0.8, 0.9, 0.95]), () => ({ shown: shown.value?.revisionId, onShow: show }));
+    click(showButton(rows(view)[0]));
+    await settled();
+    const calls = show.mock.calls.length;
+    click(view.button('Model score'));
+    await settled();
+    // The lowest score is sixth, below the first five, and stays listed while its mask shows.
+    expect(ranks(view)).toEqual([6, 5, 4, 3, 2, 1]);
+    const pressed = rows(view).filter(element => showButton(element)!.getAttribute('aria-pressed') === 'true');
+    expect(pressed.map(element => element.getAttribute('data-rank'))).toEqual(['1']);
+    expect(show).toHaveBeenCalledTimes(calls);
+    click(showButton(rows(view)[0]));
+    await settled();
+    expect(shown.value?.revisionId).toBe(lesionAlias('s1', 6));
+    expect(ranks(view)).toEqual([6, 5, 4, 3, 2]);
+    expect(view.button('Show 1 more')).toBeTruthy();
+  });
+
+  it('takes the mask away with its list when another search arrives late, and starts that one at the best match', async () => {
+    const shown = shallowRef<LesionPreview>();
+    const first = scoredSearch([0.6, 0.9]),
+      second = scoredSearch([0.7, 0.8], { id: 's0' });
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(first), listed(second)]);
+    const read = vi.spyOn(lesionApi, 'read').mockResolvedValue(first);
+    const view = mount(LesionPanel, () => ({ ...props, shown: shown.value?.revisionId, onShow: (next?: LesionPreview) => (shown.value = next) }));
+    await settled();
+    const late = deferred<LesionSearch>();
+    read.mockReturnValueOnce(late.promise);
+    click(earlier(view)[1]);
+    click(view.button('Model score'));
+    await settled();
+    expect(ranks(view)).toEqual([2, 1]);
+    click(showButton(rows(view)[0]));
+    await settled();
+    expect(shown.value?.revisionId).toBe(lesionAlias('s1', 2));
+    late.resolve(second);
+    await settled();
+    expect(shown.value).toBeUndefined();
+    expect(ranks(view)).toEqual([1, 2]);
+    expect(view.button('Best match')!.getAttribute('aria-pressed')).toBe('true');
+
+    // Offline, the list on screen stays, and so does the mark chosen from it.
+    click(view.button('Model score'));
+    await settled();
+    click(showButton(rows(view)[0]));
+    read.mockRejectedValueOnce(new TypeError('offline'));
+    click(earlier(view)[0]);
+    await settled();
+    expect(shown.value?.revisionId).toBe(lesionAlias('s0', 2));
+    expect(ranks(view)).toEqual([2, 1]);
+  });
+
+  it("says when the outline shown is another model's", async () => {
+    const both = (panther: boolean) => {
+      const search = scoredSearch([0.8]);
+      search.result!.candidates[0].sources = [
+        { source: 'voxtell', slice_mm: 24.7, volume_ml: 5, shown: !panther },
+        { source: PANTHER, slice_mm: 21.94, volume_ml: 4, shown: panther, score: 0.8, score_missing: null },
+      ];
+      return opened(search, () => ({ shown: 'lesion-s1-1' }));
+    };
+    const words = "The score is for PANTHER's own 21.9 mm mark, not for the outline shown.";
+    const other = await both(false);
+    expect(other.text()).toContain(words);
+    other.unmount();
+    expect((await both(true)).text()).not.toContain(words);
+  });
+
+  it('says it once when no score was kept, and nothing at all about scores without PANTHER', async () => {
+    const old = await opened(scoredSearch(['not_recorded', 'not_recorded', undefined]));
+    expect(old.text().match(/No model score/g)).toHaveLength(1);
+    expect(old.text()).toContain('No model scores: PANTHER ran before scores were kept. Run it again from Segment to get them.');
+    expect(old.button('Model score')).toBeUndefined();
+    expect(rows(old)).toHaveLength(3);
+    old.unmount();
+    // All edited is another reason, so the rows give it and nobody is sent to run PANTHER over the edits.
+    const edited = await opened(scoredSearch(['edited', 'edited']));
+    expect(edited.text()).not.toContain('ran before');
+    expect(edited.text().match(/No model score\. Edited after PANTHER ran\./g)).toHaveLength(2);
+    expect(edited.button('Model score')).toBeUndefined();
+    edited.unmount();
+    expect((await opened(found(3))).text()).not.toMatch(/model score|ran before|by PANTHER/i);
+  });
+
+  it('says once that PANTHER has no mark in the list, and only when it was searched', async () => {
+    const without = (state: SearchedSource['state'], more: Partial<SearchedSource> = {}) => {
+      const search = scoredSearch([undefined, undefined, undefined]);
+      search.sources[1] = { ...search.sources[1], state, marks: 0, ...more };
+      return opened(search);
+    };
+    for (const small of [0, 1]) {
+      const view = await without('searched', { small });
+      expect(view.text().match(/model score/gi)).toHaveLength(1);
+      expect(view.text()).toContain('No model scores: PANTHER has no mark in this list.');
+      expect(view.text()).not.toContain('ran before');
+      expect(view.button('Model score')).toBeUndefined();
+      expect(ranks(view)).toEqual([1, 2, 3]);
+      view.unmount();
+    }
+    // A source that failed or was left out says so under the sources. What it would have marked is not known.
+    for (const state of ['failed', 'not_run'] as const) {
+      const view = await without(state, { reason: 'It could not be read.' });
+      expect(view.text()).not.toMatch(/model score|no mark in this list/i);
+      view.unmount();
+    }
+  });
+});
+
 describe('lesion wording', () => {
+  it('gives a score two decimals, and never one that reads as certain', () => {
+    expect([0.5003, 0.7134, 0.9949, 0.996, 1].map(scoreText)).toEqual(['0.50', '0.71', '0.99', 'over 0.99', 'over 0.99']);
+  });
   it('names a place once, and never guesses a side', () => {
     expect(placeText({ place: 'left kidney', side: 'left', level: 'L2' })).toBe('Left kidney');
     expect(placeText({ place: 'liver segment 4', side: 'midline', level: null })).toBe('Liver segment 4 · midline');

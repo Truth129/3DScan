@@ -31,6 +31,7 @@ import OrthancLaunchDialog from './components/OrthancLaunchDialog.vue';
 import { readOrthancLaunch, withoutOrthancLaunch } from './lib/orthanc';
 import { archiveSourceFor, readArchiveLaunch, withoutArchiveLaunch } from './lib/archive';
 import RefinementPanel from './components/RefinementPanel.vue';
+import ScoredCandidates from './components/ScoredCandidates.vue';
 import AgreementPanel from './components/AgreementPanel.vue';
 import AnalysisPanel from './components/AnalysisPanel.vue';
 import type { CoronaryTube } from './lib/coronary';
@@ -500,6 +501,13 @@ const shownRevision = computed(() =>
       ? candidateSurfaceRevision.value
       : revision.value,
 );
+/** The saved revision the candidates are read from, the parent's with Before. A draft's preview has no list. */
+const candidatesRevision = computed(() => (before.value && parentRevision.value) || revision.value);
+const candidatesNote = computed(() => {
+  if (candidatesRevision.value?.id !== revision.value?.id)
+    return `Before: the parent revision's candidates. The ${sourceLabel.value} slices keep the current masks.`;
+  return shownRevision.value?.id === revision.value?.id ? '' : "The saved segment's candidates, without the draft's changes.";
+});
 const ctOnly = computed(() => !!revision.value && (revision.value.kind === 'ct' || !revision.value.structures.length));
 const canCompareSurfaces = computed(
   () => !!revision.value?.structures.length && !!parentRevision.value?.structures.length && sameImageSource(parentRevision.value, revision.value),
@@ -1419,6 +1427,11 @@ function picked(id: string, next: Point) {
   selected.value = id;
   setPoint(next, true);
 }
+/** A segment's own candidate shows in that segment's mask, so a mark shown from a list in Analysis leaves the slices. */
+function openCandidate(id: string, next: Point) {
+  lesionShown.value = undefined;
+  picked(id, next);
+}
 /** A navigate click in 3D sets `centre`, so the slice panes can centre on the point as for a click on a slice. */
 function setPoint(next: Point, centre = false) {
   const geometry = revision.value?.geometry;
@@ -2309,6 +2322,15 @@ onBeforeUnmount(() => {
                     <div v-if="row.qc?.length" class="selection-qc">
                       <span v-for="message in row.qc" :key="message"><Flag /> {{ message }}</span>
                     </div>
+                    <ScoredCandidates
+                      v-if="row.scored_by && candidatesRevision"
+                      :case-id="activeCase.id"
+                      :revision-id="candidatesRevision.id"
+                      :structure-id="row.id"
+                      :note="candidatesNote"
+                      @select="openCandidate(row.id, $event)"
+                      @loaded="anatomy?.reveal()"
+                    />
                   </template>
                 </AnatomyPanel>
               </div>

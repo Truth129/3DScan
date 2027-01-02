@@ -13,7 +13,7 @@ import {
   type FindingsRun,
   type OrganFindings,
 } from '../lib/findings';
-import { isActive, type LesionPreview } from '../lib/lesions';
+import { isActive, volumeText, type LesionPreview } from '../lib/lesions';
 import type { InteractiveReview, Revision } from '../types';
 
 /** `shown` is the finding the views show now, by its preview revision, so the list follows the page. */
@@ -37,18 +37,20 @@ const isShown = (row: Finding) => !!run.value && props.shown === findingAlias(ru
 const organs = computed(() =>
   (run.value?.result?.organs ?? []).map(organ => {
     const all = unfolded.value.includes(organ.id),
-      first = organ.findings[0]?.no_mask_reason;
+      first = organ.findings[0]?.no_mask_reason,
+      foldable = organ.findings.filter((row, index) => index >= FIRST_FINDINGS && !isShown(row));
     return {
       ...organ,
       all,
-      rows: organ.findings.filter((row, index) => all || index < FIRST_FINDINGS || isShown(row)),
+      rows: organ.findings.filter(row => all || !foldable.includes(row)),
+      /** How many rows folding hides. The one on the slices is never among them. */
+      foldable: foldable.length,
       /** One reason for every finding, such as a place that is not certain, is said once. */
       unmarked: first && organ.findings.length > 1 && organ.findings.every(row => row.no_mask_reason === first) ? first : undefined,
     };
   }),
 );
 const count = (value: number) => `${value} finding${value === 1 ? '' : 's'}`;
-const volumeText = (row: Finding) => (row.volume_ml < 0.01 ? 'under 0.01 mL' : `${row.volume_ml.toFixed(2)} mL`);
 const failure = (caught: unknown, fallback: string) => (caught instanceof Error ? caught.message : fallback);
 
 let controller: AbortController | undefined,
@@ -261,8 +263,8 @@ async function use(row: Finding) {
               </button>
             </li>
           </ol>
-          <button v-if="organ.findings.length > FIRST_FINDINGS" type="button" class="text-button" :aria-expanded="organ.all" @click="fold(organ)">
-            {{ organ.all ? 'Show fewer' : `Show ${organ.findings.length - organ.rows.length} more` }}
+          <button v-if="organ.foldable" type="button" class="text-button" :aria-expanded="organ.all" @click="fold(organ)">
+            {{ organ.all ? 'Show fewer' : `Show ${organ.foldable} more` }}
           </button>
         </section>
       </template>

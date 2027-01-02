@@ -14,6 +14,8 @@ export interface LesionSource {
   available: boolean;
   /** Why it cannot be chosen, or that it has already run and marked nothing. */
   reason: string | null;
+  /** The model that scores this source's marks. The reader can change a segment's name, so only this tells. */
+  scored_by?: string;
 }
 export interface LesionSources {
   sources: LesionSource[];
@@ -28,12 +30,19 @@ export interface SearchedSource {
   reason: string | null;
   marks?: number;
   small?: number;
+  scored_by?: string;
+}
+/** A model's own score of one of its marks, unrounded. It ranks marks and is not a probability. */
+export interface ModelScore {
+  score: number | null;
+  /** Why there is none: the run kept no scores, or the piece is not as the run left it. */
+  score_missing: 'not_recorded' | 'edited' | null;
 }
 export type LesionFit = 'fits' | 'nearly' | 'does_not_fit' | 'not_checked';
 export interface LesionCandidate {
   rank: number;
   strength: 'strong' | 'possible' | 'weak';
-  sources: { source: string; slice_mm: number; volume_ml: number; shown: boolean }[];
+  sources: ({ source: string; slice_mm: number; volume_ml: number; shown: boolean } & Partial<ModelScore>)[];
   slice_mm: number;
   longest_mm: number;
   volume_ml: number;
@@ -80,6 +89,25 @@ export interface LesionSearch {
   verdict: LesionVerdict | null;
 }
 export type ListedSearch = Omit<LesionSearch, 'result'> & { candidates: number | null };
+/** One connected piece of a scored model's segment, as its revision holds it. */
+export interface ScoredCandidate extends ModelScore {
+  /** Names the piece in this revision only. It is not its place by score. */
+  number: number;
+  slice_mm: number;
+  volume_ml: number;
+  /** The slice of the longest diameter. */
+  slice: number;
+  /** The slice `point_ras` lies on, where the views open. */
+  point_slice: number;
+  point_ras: Point;
+}
+export interface ScoredList {
+  scored_by: string;
+  slice_count: number;
+  /** Pieces too small to measure, which are not listed. */
+  small: number;
+  candidates: ScoredCandidate[];
+}
 /** The candidate the views show, over the saved segments and without saving it. */
 export interface LesionPreview {
   caseId: string;
@@ -94,6 +122,8 @@ const searchUrl = (id: string, search: string) => `${caseUrl(id)}/lesion-searche
 export const lesionDownloadUrl = (id: string) => `${caseUrl(id)}/lesion-searches.json`;
 export const lesionApi = {
   sources: (id: string, rid: string, signal?: AbortSignal) => request<LesionSources>(`${revisionUrl(id, rid)}/lesion-sources`, { signal }),
+  scored: (id: string, rid: string, structure: string, signal?: AbortSignal) =>
+    request<ScoredList>(`${revisionUrl(id, rid)}/lesion-candidates?structure_id=${encodeURIComponent(structure)}`, { signal }),
   start: async (id: string, revision_id: string, text: string, sources: string[], anatomy: boolean, card: { inference_path?: string }) =>
     (await request<{ search: LesionSearch }>(`${caseUrl(id)}/lesion-searches`, json('POST', { revision_id, text, sources, anatomy, ...card }))).search,
   list: async (id: string, signal?: AbortSignal) => (await request<{ searches: ListedSearch[] }>(`${caseUrl(id)}/lesion-searches`, { signal })).searches,
@@ -107,6 +137,25 @@ export const lesionApi = {
 export const isActive = (search: { state: Job['status'] } | undefined) => !!search && ['queued', 'running'].includes(search.state);
 export const STRENGTHS: Record<LesionCandidate['strength'], string> = { strong: 'Strong match', possible: 'Possible match', weak: 'Weak match' };
 export const lesionAlias = (search: string, rank: number) => `lesion-${search}-${rank}`;
+
+/** Two decimals, and never "1.00", which would read as certain. */
+export function scoreText(score: number): string {
+  const text = score.toFixed(2);
+  return text === '1.00' ? 'over 0.99' : text;
+}
+/** Highest first on the unrounded score, and a missing one last, never as 0. */
+export function byScore(a: number | null | undefined, b: number | null | undefined): number {
+  if (a == null || b == null) return Number(a == null) - Number(b == null);
+  return b - a;
+}
+export const scoreHelp = (model: string) => `Model scores run from 0.5 to 1. They rank ${model}'s marks and are not the chance of a lesion.`;
+export const noScores = (model: string) => `No model scores: ${model} ran before scores were kept. Run it again from Segment to get them.`;
+/** Why one mark has no score. Without a reason from the model's own entry, the model did not mark it. */
+export function scoreMissingText(reason: ModelScore['score_missing'] | undefined, model: string): string {
+  if (reason === 'edited') return `Edited after ${model} ran.`;
+  return reason === 'not_recorded' ? `${model} ran before scores were kept.` : `Not marked by ${model}.`;
+}
+export const volumeText = (row: { volume_ml: number }) => (row.volume_ml < 0.01 ? 'under 0.01 mL' : `${row.volume_ml.toFixed(2)} mL`);
 
 /** "Liver segment 6 · right side", leaving out a side the place already names. */
 export function placeText(row: Pick<LesionCandidate, 'place' | 'side' | 'level'>): string {
