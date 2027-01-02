@@ -345,7 +345,7 @@ async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: nu
           {{ searchedNames.length ? `The sources marked nothing: ${searchedNames.join(', ')}.` : 'No source could be read.' }}
         </p>
 
-        <p v-if="unrecorded" class="help">{{ noScores(scorer!.scored_by!) }}</p>
+        <p v-if="unrecorded" class="help">{{ noScores(scorer!.scored_by!, 'search') }}</p>
         <p v-else-if="unlisted" class="help">No model scores: {{ scorer!.scored_by }} has no mark in this list.</p>
         <template v-else-if="scored">
           <p class="help">{{ scoreHelp(scorer!.scored_by!) }}</p>
@@ -375,7 +375,10 @@ async function judge(outcome: LesionVerdict['outcome'] | null, more: { rank?: nu
                 ><strong>{{ row.slice_mm.toFixed(1) }} mm</strong><span class="lesion-strength" :class="row.strength">{{ STRENGTHS[row.strength] }}</span></span
               >
               <span class="lesion-place">{{ placeText(row) }}</span>
-              <span class="lesion-where">Slice {{ row.slice + 1 }} of {{ search.result.slice_count }} · S {{ row.point_ras[2].toFixed(0) }} mm</span>
+              <span class="lesion-where"
+                >{{ row.point_slice == null ? '' : `Slice ${row.point_slice + 1} of ${search.result.slice_count} · ` }}S
+                {{ row.point_ras[2].toFixed(0) }} mm</span
+              >
               <span class="lesion-from">{{ sourceNames(row) }}</span>
               <template v-if="explained">
                 <span v-if="own(row)?.score != null" class="lesion-score"

@@ -299,9 +299,10 @@ scans in its authors' own test, and no external validation was found.
   puts the candidates in order. It is not the chance that one is a lesion, and a high one can be wrong.
   It is never below 0.5, because the model marks only voxels above that. Nothing is deleted or hidden
   for a low score.
-- A candidate you change has no score any more, and the others keep theirs. A PANTHER result from before
-  scores were kept has none until you run PANTHER again, which replaces the segment with a new one. The
-  earlier revision keeps your edits.
+- A candidate you change has no score any more, and the others keep theirs. A segment saved without
+  scores, such as a PANTHER result from before they were kept, has none until you run PANTHER again,
+  which replaces the segment with a new one. The earlier revision keeps your edits. An earlier lesion
+  search stays without them, so search again after that run.
 - Select the segment under **Segments** to list its candidates, highest model score first. Each row has
   the longest diameter on a slice, the score, the slice it opens and the volume. Choose a row to move
   the slices there. It stays marked until you choose another, also while you scroll. The first five show,
@@ -974,11 +975,11 @@ The best match is always first, even when it is weak:
   checked or was not understood.
 - **Weak match**: something stated does not fit.
 
-Each row gives the size on the slice, the place and side, the slice, the sources that marked it, and
-which words fit. **Not understood** lists words that had no part in the match. Select a row to move
-the slices to that lesion and outline it, and select it again to hide it. This leaves **Review
-segmentation**, where an unsaved draft is kept. Exports wait while a candidate shows, because it is not
-saved.
+Each row gives the longest diameter on a slice, the place and side, the slice it opens, the sources that
+marked it, and which words fit. The diameter can be measured on another slice, where the lesion is widest.
+**Not understood** lists words that had no part in the match. Select a row to move the slices to that
+lesion and outline it, and select it again to hide it. This leaves **Review segmentation**, where an
+unsaved draft is kept. Exports wait while a candidate shows, because it is not saved.
 
 - **Use this lesion** opens it under **Review segmentation** as a new segment that starts as the
   lesion found. Refine it with AI assist, or save it as it is. Nothing is saved until **Save new

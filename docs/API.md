@@ -1327,9 +1327,15 @@ segments alone the CPU lane. A model's earlier output on this scan, from the sam
 | `side`, `place`, `level`              | Patient's side, `midline` or `null` if unknown; organ or part; vertebra          |
 | `slice`, `slices`                     | Index of the slice with the longest diameter; the first and last                 |
 | `mean_hu`, `contrast_hu`              | CT only: mean, and mean less the median of a ring 3 to 8 mm around it            |
-| `centroid_ras`, `point_ras`           | Centroid, and the lesion's own voxel nearest it                                  |
+| `centroid_ras`, `point_ras`           | Centroid, and the lesion's own voxel nearest it; move the slices there           |
+| `point_slice`                         | Index of the slice `point_ras` lies on, which can differ from `slice`, or `null` |
 | `several`, `cut_off`                  | Looks like touching lesions; reaches the edge of the scan                        |
 | `checks`                              | `{kind, words, verdict}`: `fits`, `nearly`, `does_not_fit` or `not_checked`      |
+
+Slice indexes count from 0 along the scan's acquired axis. `slice` is where `slice_mm` is measured, and
+`point_slice` where the views open. A search saved before `point_slice` existed gets it from its
+`point_ras` and the scan's affine each time it is read, and its record is not changed. It is `null` only
+when that scan cannot be read.
 
 In `sources`, the entry of a scored model's own mark also has `score` and `score_missing`, as in
 [Scored candidates](#scored-candidates). Other entries have neither, and the candidate itself has none:

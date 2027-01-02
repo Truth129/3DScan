@@ -332,6 +332,24 @@ def _with_scores(record):
     return {**record, "sources": sources, "result": result}
 
 
+def _with_slices(service, record):
+    """A record as it is read. One from before `point_slice` was saved has it worked out from its saved point.
+
+    None where the scan cannot be read, and never `slice`, which can be another one.
+    """
+    rows = record["result"]["candidates"] if record["result"] else []
+    if all("point_slice" in row for row in rows):
+        return record
+    try:
+        image, affine = imaging._image(Path(service.store.revision(record["case_id"], record["revision_id"])["ct_file"]))
+        axis = slice_axis(affine)
+        slices = [int(imaging._voxel(affine, image.shape, row["point_ras"])[axis]) for row in rows]
+    except Exception as exc:  # As in _holds: a damaged scan fails in many ways, and the rest of the list still reads.
+        log.warning("The slices of an earlier lesion search could not be worked out (%s)", type(exc).__name__)
+        slices = [None] * len(rows)
+    return {**record, "result": {**record["result"], "candidates": [{"point_slice": index} | row for index, row in zip(slices, rows)]}}
+
+
 def _verdict(record):
     """The current verdict, or None where there is none or it was withdrawn."""
     latest = record["verdicts"][-1] if record["verdicts"] else None
@@ -351,7 +369,7 @@ def searches(service, case_id):
 
 def read(service, case_id, search_id):
     record = service.store.lesion_search(case_id, search_id)
-    return _shown(record, _job(service, record))
+    return _shown(_with_slices(service, record), _job(service, record))
 
 
 def _job(service, record):
@@ -670,6 +688,7 @@ def _row(number, candidate, checks, strength, scene, scored):
         "contrast_hu": _number(candidate.contrast_hu),
         "centroid_ras": [_number(value, 3) for value in candidate.centroid_ras],
         "point_ras": [_number(value, 3) for value in candidate.point_ras],
+        "point_slice": candidate.point_slice,
         "bounds_ras": [[_number(value, 3) for value in corner] for corner in candidate.bounds_ras],
         "several": candidate.several,
         "cut_off": candidate.cut_off,
@@ -828,7 +847,7 @@ def judge(service, case_id, search_id, outcome, number=None, point_ras=None):
         record["verdicts"].append({"outcome": outcome, "rank": number, "point_ras": point_ras, "at": now(), "by": identity.actor_id()})
 
     record = service.store.change_lesion_search(case_id, search_id, add)
-    return _shown(record, _job(service, record))
+    return _shown(_with_slices(service, record), _job(service, record))
 
 
 def _unnamed(source):
@@ -842,7 +861,7 @@ def export(service, case_id):
     service.store.get("cases", case_id)
     listed = []
     for record, _ in service.store.lesion_searches(case_id):
-        record = _with_scores(record)
+        record = _with_slices(service, _with_scores(record))
         if not (result := record["result"]):
             continue
         listed.append(

@@ -40,6 +40,7 @@ const row = (rank: number, more: Partial<LesionCandidate> = {}): LesionCandidate
   place: 'liver segment 6',
   level: 'L1',
   slice: 53,
+  point_slice: 54,
   mean_hu: 60,
   contrast_hu: -40,
   centroid_ras: [1, 2, 3],
@@ -188,7 +189,7 @@ describe('Find a described lesion', () => {
     await settled();
     expect(rows(view)).toHaveLength(5);
     const first = rows(view)[0].textContent!;
-    for (const words of ['9.1 mm', 'Strong match', 'Liver segment 6 · right side', 'Slice 54 of 105', 'VoxTell', 'Fits: 9 mm, segment VI'])
+    for (const words of ['9.1 mm', 'Strong match', 'Liver segment 6 · right side', 'Slice 55 of 105 · S 30 mm', 'VoxTell', 'Fits: 9 mm, segment VI'])
       expect(first).toContain(words);
     expect(rows(view)[1].textContent).toContain('Does not fit: 9 mm');
     expect(view.text()).toContain('Not understood: subcapsular');
@@ -196,6 +197,16 @@ describe('Find a described lesion', () => {
     click(view.button('Show 3 more'));
     await settled();
     expect(rows(view)).toHaveLength(8);
+  });
+
+  it('names no slice where the one that opens is not known', async () => {
+    const search = found(1, {}, [row(1, { point_slice: null })]);
+    vi.mocked(lesionApi.list).mockResolvedValue([listed(search)]);
+    vi.spyOn(lesionApi, 'read').mockResolvedValue(search);
+    const view = mount(LesionPanel, () => props);
+    await settled();
+    expect(rows(view)[0].textContent).toContain('S 30 mm');
+    expect(rows(view)[0].textContent).not.toContain('Slice');
   });
 
   it('says the sources marked nothing, and still takes a verdict', async () => {
@@ -576,7 +587,7 @@ describe("PANTHER's model score in a lesion search", () => {
   it('says it once when no score was kept, and nothing at all about scores without PANTHER', async () => {
     const old = await opened(scoredSearch(['not_recorded', 'not_recorded', undefined]));
     expect(old.text().match(/No model score/g)).toHaveLength(1);
-    expect(old.text()).toContain('No model scores: PANTHER ran before scores were kept. Run it again from Segment to get them.');
+    expect(old.text()).toContain('No model scores are saved with this search. Run PANTHER again from Segment, then search again to get them.');
     expect(old.button('Model score')).toBeUndefined();
     expect(rows(old)).toHaveLength(3);
     old.unmount();

@@ -23,6 +23,7 @@ from scan3d.api import create_app
 from scan3d.config import Settings
 from scan3d.fileio import hash_file
 from scan3d.identifiers import identifier
+from scan3d.lesion_candidates import slice_axis
 from scan3d.store import job_lane, public_job
 from test_access import BASE, account
 from test_interactive_review import FakeRuntime
@@ -540,10 +541,66 @@ def test_the_list_without_a_search_measures_as_a_search_does(tmp_path, monkeypat
     case = panther_case(tmp_path, monkeypatch, lambda made: made.truth > 0, SCORES)
     found = search(case, "20 mm lesion in the left kidney", sources=[f"saved:{PANTHER_SEGMENT}"])
     listed = case.client.get(f"{case.base}/revisions/{case.revision_id}/lesion-candidates", params={"structure_id": PANTHER_SEGMENT}).json()
-    same = ("slice_mm", "longest_mm", "volume_ml", "voxel_count", "slice", "slices", "centroid_ras", "point_ras", "bounds_ras")
+    same = ("slice_mm", "longest_mm", "volume_ml", "voxel_count", "slice", "slices", "centroid_ras", "point_ras", "point_slice", "bounds_ras")
     rows = {tuple(row["point_ras"]): {key: row[key] for key in same} for row in found["result"]["candidates"]}
     assert len(rows) == 3 and {tuple(row["point_ras"]): {key: row[key] for key in same} for row in listed["candidates"]} == rows
     assert listed["slice_count"] == found["result"]["slice_count"]
+
+
+def cones(shape, axis):
+    """Three pieces that narrow along the acquired slices, so each is widest on one slice with its centroid on another.
+
+    One is widest on the scan's first slice, one inside, and one on the scan's last slice.
+    """
+    mask = np.zeros(shape, bool)
+    planes = np.moveaxis(mask, axis, 0)
+    last, middle = len(planes) - 1, len(planes) // 2
+    row, column = (size // 2 for size in planes.shape[1:])
+    for shift, slices in ((-14, range(9)), (0, range(middle, middle + 9)), (14, range(last, last - 9, -1))):
+        for index, half in zip(slices, (6, 5, 5, 4, 4, 3, 2, 2, 1)):
+            planes[index, row + shift - half : row + shift + half + 1, column - half : column + half + 1] = True
+    return mask, {0, middle, last}
+
+
+def without_point_slice(record):
+    """As the version before saved it."""
+    for row in record["result"]["candidates"]:
+        del row["point_slice"]
+
+
+@pytest.mark.parametrize("kind", GRIDS)
+def test_a_row_names_the_slice_its_point_lies_on_also_in_a_search_from_before(tmp_path, monkeypatch, kind):
+    case = rig(tmp_path, monkeypatch, torso([], kind=kind, spacing=SPACING), saved=("kidney",))
+    affine, axis = case.made.affine, slice_axis(case.made.affine)
+    mask, widest = cones(case.made.shape, axis)
+    case.models.masks = {"voxtell": mask}
+    found = search(case, "30 mm lesion", sources=["voxtell"], anatomy=False)
+    rows = found["result"]["candidates"]
+    assert len(rows) == 3 and {row["slice"] for row in rows} == widest
+    for row in rows:
+        voxel = np.linalg.solve(affine[:3, :3], np.array(row["point_ras"]) - affine[:3, 3])
+        assert mask[tuple(np.rint(voxel).astype(int))]
+        assert row["point_slice"] == round(voxel[axis]) != row["slice"]
+
+    downloaded = case.client.get(f"{case.base}/lesion-searches.json").json()["searches"]
+    case.service.store.change_lesion_search(case.case_id, found["id"], without_point_slice)
+    assert case.client.get(f"{case.searches}/{found['id']}").json() == found
+    assert case.client.get(f"{case.base}/lesion-searches.json").json()["searches"] == downloaded
+    judged = case.client.put(f"{case.searches}/{found['id']}/verdict", json={"outcome": "candidate", "rank": 1}).json()
+    assert judged["result"] == found["result"]
+    # Neither reading nor a verdict rewrites what was saved.
+    assert "point_slice" not in json.dumps(case.service.store.lesion_search(case.case_id, found["id"]))
+
+
+def test_a_search_from_before_names_no_slice_when_its_scan_cannot_be_read(case):
+    case.models.masks = {"voxtell": truth(case)}
+    found = search(case, "20 mm lesion in the left kidney")
+    case.service.store.change_lesion_search(case.case_id, found["id"], without_point_slice)
+    scan = Path(case.service.store.revision(case.case_id, case.revision_id)["ct_file"])
+    scan.rename(scan.with_name("moved.nii.gz"))
+    read = case.client.get(f"{case.searches}/{found['id']}")
+    assert read.status_code == 200
+    assert [row["point_slice"] for row in read.json()["result"]["candidates"]] == [None] * 3
 
 
 def test_an_edited_piece_has_no_score_in_a_search_and_its_neighbours_keep_theirs(tmp_path, monkeypatch):

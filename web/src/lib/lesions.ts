@@ -50,7 +50,10 @@ export interface LesionCandidate {
   side: 'left' | 'right' | 'midline' | null;
   place: string | null;
   level: string | null;
+  /** The slice of the longest diameter. */
   slice: number;
+  /** The slice `point_ras` lies on, where the views open. Null for an earlier search whose scan cannot be read. */
+  point_slice: number | null;
   mean_hu: number | null;
   contrast_hu: number | null;
   centroid_ras: Point;
@@ -149,7 +152,9 @@ export function byScore(a: number | null | undefined, b: number | null | undefin
   return b - a;
 }
 export const scoreHelp = (model: string) => `Model scores run from 0.5 to 1. They rank ${model}'s marks and are not the chance of a lesion.`;
-export const noScores = (model: string) => `No model scores: ${model} ran before scores were kept. Run it again from Segment to get them.`;
+/** No reason, because a run from before scores and a segment restored without its run's record read the same. A saved search needs a new one too. */
+export const noScores = (model: string, from: 'segment' | 'search') =>
+  `No model scores are saved with this ${from}. Run ${model} again from Segment${from === 'search' ? ', then search again' : ''} to get them.`;
 /** Why one mark has no score. Without a reason from the model's own entry, the model did not mark it. */
 export function scoreMissingText(reason: ModelScore['score_missing'] | undefined, model: string): string {
   if (reason === 'edited') return `Edited after ${model} ran.`;

@@ -133,7 +133,7 @@ describe("the candidates of PANTHER's segment", () => {
     await settled();
     expect(numbers(view)).toEqual([2, 1]);
     expect(view.labelled('PANTHER candidates, largest first')).toBeTruthy();
-    expect(view.text()).toContain('No model scores: PANTHER ran before scores were kept. Run it again from Segment to get them.');
+    expect(view.text()).toContain('No model scores are saved with this segment. Run PANTHER again from Segment to get them.');
     expect(view.text().match(/model score/gi)).toHaveLength(1);
     expect(view.text()).toContain('1 more is too small to list.');
   });

@@ -89,7 +89,7 @@ function choose(row: ScoredCandidate) {
         <h3>{{ places.length }} candidate{{ places.length === 1 ? '' : 's' }}</h3>
         <small v-if="places.length > 1">{{ order }}</small>
       </div>
-      <p v-if="unrecorded" class="help">{{ noScores(list.scored_by) }}</p>
+      <p v-if="unrecorded" class="help">{{ noScores(list.scored_by, 'segment') }}</p>
       <p v-else-if="scored" class="help">{{ scoreHelp(list.scored_by) }}</p>
       <ol v-if="places.length" class="candidates-list" :aria-label="`${list.scored_by} candidates, ${order}`">
         <li v-for="{ row, place } in rows" :key="row.number" class="candidate-row" :class="{ chosen: row.number === chosen }" :data-number="row.number">
